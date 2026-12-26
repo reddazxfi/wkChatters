@@ -1,0 +1,31 @@
+[package]
+name = "wk-chatters"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Draw-only, zero-desync WormKit module for Worms Armageddon 3.8.1 adding inline chat emojis, thinking-bubble reactions, cone spam, visual tomato throws, confetti, FAH SFX, and a T-key Reaction HUD."
+
+[lib]
+name = "wk_chatters"
+crate-type = ["cdylib"]
+
+[dependencies]
+minhook = "0.8"
+png = "0.17"
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemServices",
+    "Win32_System_Threading",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
