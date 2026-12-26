@@ -20,6 +20,7 @@ pub struct Config {
     pub sound_tomato: bool,
     pub sound_confetti: bool,
     pub sound_fah: bool,
+    #[allow(dead_code)]
     pub sound_thought_pop: bool,
     pub sound_vine: bool,
     pub sound_laughing_cat: bool,
@@ -44,7 +45,7 @@ impl Default for Config {
             sound_tomato: true,
             sound_confetti: true,
             sound_fah: true,
-            sound_thought_pop: true,
+            sound_thought_pop: false,
             sound_vine: true,
             sound_laughing_cat: true,
         }

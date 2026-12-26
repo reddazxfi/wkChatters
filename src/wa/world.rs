@@ -207,6 +207,33 @@ pub unsafe fn active_turn_worm(world: usize, root: usize) -> Option<WormSnapshot
     None
 }
 
+/// Read the owning machine slot of `team` (`>= 0` human machine, `< 0` CPU/AI).
+pub unsafe fn team_owner(world: usize, team: u32) -> Option<i32> {
+    if world == 0 || !(1..=MAX_TEAMS).contains(&team) {
+        return None;
+    }
+    let info = read_u32(world, GAME_WORLD_GAME_INFO) as usize;
+    if info == 0 {
+        return None;
+    }
+    let rec = info + GAME_INFO_TEAM_RECORDS + (team as usize - 1) * GAME_INFO_TEAM_RECORD_STRIDE;
+    if read_u8(rec, GAME_INFO_TEAM_WORM_COUNT) == 0 {
+        return None;
+    }
+    Some(read_u8(rec, GAME_INFO_TEAM_OWNER) as i8 as i32)
+}
+
+/// True only when a human worm owned by the local machine currently has the active turn.
+/// False during opponent turns, AI turns, spectatorship, and between-turn transitions.
+pub unsafe fn is_local_players_turn(world: usize, root: usize) -> bool {
+    let Some(active) = active_turn_worm(world, root) else {
+        return false;
+    };
+    let me = local_machine(world);
+    let owner = team_owner(world, active.team);
+    matches!((me, owner), (Some(m), Some(o)) if o >= 0 && o == m)
+}
+
 /// Find the first alive worm belonging to any team other than `exclude_team`.
 pub unsafe fn first_alive_enemy_worm(
     world: usize,
@@ -272,6 +299,30 @@ pub unsafe fn current_runtime(g_game_session: usize) -> Option<usize> {
     }
     let runtime = read_u32(session, GAME_SESSION_RUNTIME) as usize;
     (runtime != 0).then_some(runtime)
+}
+
+/// Read WA's live `DSSound` master SFX volume (`0..=0x10000` Fixed 16.16).
+/// Returns `None` if no live session exists, or `Some(0)` if sound is disabled/muted.
+pub unsafe fn current_sfx_volume_fixed(g_game_session: usize) -> Option<i32> {
+    if g_game_session == 0 {
+        return None;
+    }
+    let session = *(g_game_session as *const usize);
+    if session == 0 {
+        return None;
+    }
+    let mut sound = read_u32(session, GAME_SESSION_SOUND) as usize;
+    if sound == 0 {
+        if let Some(rt) = current_runtime(g_game_session) {
+            if let Some((world, _)) = runtime_world_root(rt) {
+                sound = read_u32(world, GAME_WORLD_SOUND) as usize;
+            }
+        }
+    }
+    if sound == 0 {
+        return Some(0);
+    }
+    Some(read_i32(sound, DS_SOUND_VOLUME).clamp(0, 0x10000))
 }
 
 pub unsafe fn runtime_world_root(runtime: usize) -> Option<(usize, usize)> {

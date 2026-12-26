@@ -19,17 +19,23 @@ use crate::wa::world::read_u32;
 use crate::wa::world::{read_i32, runtime_world_root};
 use std::collections::VecDeque;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-use std::ffi::{c_void, CStr, CString};
+use std::ffi::{CStr, CString};
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-static ORIG_PLAYER_CHAT_DISPLAY: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PCD_CALL_1: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-static ORIG_SHOW_CHAT_MESSAGE: AtomicUsize = AtomicUsize::new(0);
+static ORIG_PCD_CALL_2: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-static ORIG_PROCESS_CHAT: AtomicUsize = AtomicUsize::new(0);
+static ORIG_SHOW_IN_PCD: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+static ORIG_SHOW_IN_ME: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+static ORIG_PROC_CHAT_OFFLINE: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+static ORIG_PROC_CHAT_ONLINE: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 static GAME_ON_CHAT_INPUT_ADDR: AtomicUsize = AtomicUsize::new(0);
 
@@ -93,10 +99,7 @@ unsafe fn spawn_reactions_from_text(runtime: usize, sender_machine: i32, text: &
                 emote_id,
                 ..
             } => {
-                crate::effects::spawn_think(runtime, sender_machine, worm_slot, emote_id, sig.is_none());
-                if let Some(s) = sig {
-                    last_sig_sound = Some(s);
-                }
+                crate::effects::spawn_think(runtime, sender_machine, worm_slot, emote_id);
             }
             TokenKind::Spam {
                 worm_slot,
@@ -132,7 +135,7 @@ unsafe fn spawn_reactions_from_text(runtime: usize, sender_machine: i32, text: &
         }
     }
     if let Some(sound) = last_sig_sound {
-        crate::audio::play(sound);
+        crate::audio::play_for_sender(sender_machine, sound);
     }
     if !fired_fah && contains_fah_shout(text) {
         if let Some(id) = reg.find_id("fah") {
@@ -142,40 +145,27 @@ unsafe fn spawn_reactions_from_text(runtime: usize, sender_machine: i32, text: &
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-pub fn install(addrs: &ResolvedAddrs) -> Result<(), String> {
+pub fn install(addrs: &ResolvedAddrs, batch: &mut crate::wa::patch::PatchBatch) -> Result<(), String> {
     GAME_ON_CHAT_INPUT_ADDR.store(addrs.game_on_chat_input, Ordering::SeqCst);
     unsafe {
-        let orig_pcd = minhook::MinHook::create_hook(
-            addrs.player_chat_display as *mut c_void,
-            hook_player_chat_display as *mut c_void,
-        )
-        .map_err(|e| format!("PLAYER_CHAT_DISPLAY hook: {e:?}"))?;
-        ORIG_PLAYER_CHAT_DISPLAY.store(orig_pcd as usize, Ordering::SeqCst);
-
-        let orig_show = minhook::MinHook::create_hook(
-            addrs.show_chat_message as *mut c_void,
-            hook_show_chat_message as *mut c_void,
-        )
-        .map_err(|e| format!("SHOW_CHAT_MESSAGE hook: {e:?}"))?;
-        ORIG_SHOW_CHAT_MESSAGE.store(orig_show as usize, Ordering::SeqCst);
-
-        let orig_proc = minhook::MinHook::create_hook(
-            addrs.game_process_chat as *mut c_void,
-            hook_process_chat as *mut c_void,
-        )
-        .map_err(|e| format!("GAME_PROCESS_CHAT hook: {e:?}"))?;
-        ORIG_PROCESS_CHAT.store(orig_proc as usize, Ordering::SeqCst);
+        batch.patch(addrs.pcd_call_1, hook_pcd_call_1 as *const () as usize, &ORIG_PCD_CALL_1)?;
+        batch.patch(addrs.pcd_call_2, hook_pcd_call_2 as *const () as usize, &ORIG_PCD_CALL_2)?;
+        batch.patch(addrs.show_in_pcd_call, hook_show_in_pcd as *const () as usize, &ORIG_SHOW_IN_PCD)?;
+        batch.patch(addrs.show_in_me_call, hook_show_in_me as *const () as usize, &ORIG_SHOW_IN_ME)?;
+        batch.patch(addrs.proc_chat_offline, hook_proc_chat_offline as *const () as usize, &ORIG_PROC_CHAT_OFFLINE)?;
+        batch.patch(addrs.proc_chat_online, hook_proc_chat_online as *const () as usize, &ORIG_PROC_CHAT_ONLINE)?;
     }
     Ok(())
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
-pub fn install(_addrs: &ResolvedAddrs) -> Result<(), String> {
+pub fn install(_addrs: &ResolvedAddrs, _batch: &mut crate::wa::patch::PatchBatch) -> Result<(), String> {
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // PlayerChatDisplay (0x0052AF70): EAX=sender_machine, EDI=runtime, [esp+12]=raw_msg, RET 0xC
+// Patched non-destructively at its 2 E8 call sites (0x0052B59C, 0x0052F210).
 // ---------------------------------------------------------------------------
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
@@ -191,11 +181,10 @@ unsafe extern "C" fn on_player_chat_pre(sender: i32, runtime: usize, raw_msg: *c
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 #[unsafe(naked)]
-unsafe extern "C" fn hook_player_chat_display() {
+unsafe extern "C" fn hook_pcd_call_1() {
     core::arch::naked_asm!(
         "pushfd",
         "pushad",
-        // pushad pushed 8 dwords (32 bytes), pushfd pushed 4 bytes -> +36 total
         "push dword ptr [esp + 48]", // original [esp + 12] = raw_msg
         "push edi",                  // runtime
         "push eax",                  // sender_machine
@@ -205,22 +194,62 @@ unsafe extern "C" fn hook_player_chat_display() {
         "popfd",
         "jmp dword ptr [{orig}]",
         pre = sym on_player_chat_pre,
-        orig = sym ORIG_PLAYER_CHAT_DISPLAY,
+        orig = sym ORIG_PCD_CALL_1,
+    );
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+#[unsafe(naked)]
+unsafe extern "C" fn hook_pcd_call_2() {
+    core::arch::naked_asm!(
+        "pushfd",
+        "pushad",
+        "push dword ptr [esp + 48]", // original [esp + 12] = raw_msg
+        "push edi",                  // runtime
+        "push eax",                  // sender_machine
+        "call {pre}",
+        "add esp, 12",
+        "popad",
+        "popfd",
+        "jmp dword ptr [{orig}]",
+        pre = sym on_player_chat_pre,
+        orig = sym ORIG_PCD_CALL_2,
     );
 }
 
 // ---------------------------------------------------------------------------
 // SHOW_CHAT_MESSAGE (0x0052ACB0): stdcall(runtime, font_id, msg, flag) RET 0x10
+// Patched non-destructively at player chat & /me call sites (0x0052B097, 0x0052B423).
 // ---------------------------------------------------------------------------
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe extern "stdcall" fn hook_show_chat_message(
+unsafe extern "stdcall" fn hook_show_in_pcd(
     runtime: usize,
     font_id: i32,
     msg: *const u8,
     flag: i32,
 ) {
-    let orig_addr = ORIG_SHOW_CHAT_MESSAGE.load(Ordering::SeqCst);
+    handle_show_chat_message(ORIG_SHOW_IN_PCD.load(Ordering::SeqCst), runtime, font_id, msg, flag);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+unsafe extern "stdcall" fn hook_show_in_me(
+    runtime: usize,
+    font_id: i32,
+    msg: *const u8,
+    flag: i32,
+) {
+    handle_show_chat_message(ORIG_SHOW_IN_ME.load(Ordering::SeqCst), runtime, font_id, msg, flag);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+unsafe fn handle_show_chat_message(
+    orig_addr: usize,
+    runtime: usize,
+    font_id: i32,
+    msg: *const u8,
+    flag: i32,
+) {
     if orig_addr == 0 {
         return;
     }
@@ -429,11 +458,21 @@ unsafe fn locate_on_lines(
 
 // ---------------------------------------------------------------------------
 // Game::process_chat (0x0052C140): stdcall(runtime, ring) RET 8
+// Patched non-destructively at offline & online call sites (0x0052CB1C, 0x0052DD45).
 // ---------------------------------------------------------------------------
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe extern "stdcall" fn hook_process_chat(runtime: usize, ring: usize) {
-    let orig_addr = ORIG_PROCESS_CHAT.load(Ordering::SeqCst);
+unsafe extern "stdcall" fn hook_proc_chat_offline(runtime: usize, ring: usize) {
+    handle_process_chat(ORIG_PROC_CHAT_OFFLINE.load(Ordering::SeqCst), runtime, ring);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+unsafe extern "stdcall" fn hook_proc_chat_online(runtime: usize, ring: usize) {
+    handle_process_chat(ORIG_PROC_CHAT_ONLINE.load(Ordering::SeqCst), runtime, ring);
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+unsafe fn handle_process_chat(orig_addr: usize, runtime: usize, ring: usize) {
     if orig_addr == 0 {
         return;
     }

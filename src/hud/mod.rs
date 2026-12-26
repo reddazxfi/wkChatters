@@ -19,12 +19,10 @@ use crate::wa::offsets::*;
 use crate::wa::signatures::ResolvedAddrs;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use crate::wa::world::{
-    chat_bar_height, list_team_worms, local_machine, read_chat_edit_text, read_i32, read_u32,
-    resolve_sender_team, runtime_world_root,
+    chat_bar_height, is_local_players_turn, list_team_worms, local_machine, read_chat_edit_text,
+    read_i32, read_u32, resolve_sender_team, runtime_world_root,
 };
 use crate::wa::world::WormSlotInfo;
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
-use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -46,7 +44,8 @@ const BASE_FOOTER_H: i32 = 22;
 #[derive(Debug, Clone)]
 pub struct HudState {
     pub open: bool,
-    /// Currently highlighted emote index in the 6-column grid.
+    pub was_local_turn: bool,
+    /// Currently highlighted emote index in the 7-column grid.
     pub selected_idx: usize,
     pub surf_w: i32,
     pub surf_h: i32,
@@ -57,6 +56,7 @@ impl Default for HudState {
     fn default() -> Self {
         Self {
             open: false,
+            was_local_turn: false,
             selected_idx: 0,
             surf_w: 800,
             surf_h: 600,
@@ -79,6 +79,7 @@ struct HudLayout {
     scale: i32,
     panel: Rect,
     header_y: i32,
+    worm_icon_pos: (i32, i32),
     worm_pills: Vec<(u32, Rect, bool)>,
     emote_cells: Vec<(usize, Rect)>,
     footer: Rect,
@@ -86,7 +87,7 @@ struct HudLayout {
 
 impl HudState {
     #[cfg(all(target_os = "windows", target_arch = "x86"))]
-    fn compute_layout(&self, emote_count: usize, scale: i32) -> HudLayout {
+    fn compute_layout(&self, emote_count: usize, scale: i32, chat_h: i32) -> HudLayout {
         let s = scale.clamp(1, 3);
         let pad = BASE_PAD * s;
         let cell = BASE_CELL * s;
@@ -96,13 +97,16 @@ impl HudState {
 
         let rows = ((emote_count + COLS - 1) / COLS) as i32;
         let grid_w = COLS as i32 * cell;
-        let min_content_w = font::text_width("SHF:CHAT 1-8:THINK ^1-8:SPAM", s) + 8 * s;
+        let min_content_w = font::text_width("0/CTRL+0:AUTO ARROWS:PICK ESC:QUIT", s)
+            .max(font::text_width("SHF:CHAT 1-8:THINK CTRL+1-8:THROW", s))
+            + 8 * s;
         let content_w = grid_w.max(min_content_w);
         let w = content_w + pad * 2;
         let h = pad + header_h + gap + rows * cell + gap + footer_h + pad;
 
-        let x = ((self.surf_w - w) / 2).max(2);
-        let y = (self.surf_h - h - 18 * s).max(2);
+        // Top-left placement (below WA's live chat bar when open).
+        let x = (8 * s).min((self.surf_w - w - 2).max(2));
+        let y = (chat_h.max(0) + 8 * s).min((self.surf_h - h - 4).max(2));
         let panel = Rect { x, y, w, h };
 
         let header_y = y + pad;
@@ -111,6 +115,7 @@ impl HudState {
         let pill_h = 11 * s;
         let total_pills_w = 8 * pill_w + 7 * pill_gap;
         let px0 = x + w - pad - total_pills_w;
+        let worm_icon_pos = (px0 - 12 * s - 3 * s, header_y + (pill_h - 12 * s) / 2);
         let mut worm_pills = Vec::with_capacity(8);
         for i in 0..8u32 {
             let slot = i + 1;
@@ -158,6 +163,7 @@ impl HudState {
             scale: s,
             panel,
             header_y,
+            worm_icon_pos,
             worm_pills,
             emote_cells,
             footer,
@@ -221,6 +227,7 @@ impl HudState {
 
 static HUD: Mutex<HudState> = Mutex::new(HudState {
     open: false,
+    was_local_turn: false,
     selected_idx: 0,
     surf_w: 800,
     surf_h: 600,
@@ -281,6 +288,16 @@ pub fn send_selected_spam(worm_slot: Option<u32>) -> bool {
 
 fn send_with(fmt: impl FnOnce(&str) -> String) -> bool {
     let reg = emote_registry();
+    let g = G_GAME_SESSION_ADDR.load(Ordering::SeqCst);
+    let runtime = unsafe { crate::wa::world::current_runtime(g) };
+    #[cfg(all(target_os = "windows", target_arch = "x86"))]
+    let close_after_send = runtime
+        .and_then(|rt| unsafe { runtime_world_root(rt) })
+        .map(|(w, r)| unsafe { is_local_players_turn(w, r) })
+        .unwrap_or(true);
+    #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
+    let close_after_send = true;
+
     let cmd = match HUD.lock() {
         Ok(mut h) => {
             if !h.open {
@@ -292,14 +309,15 @@ fn send_with(fmt: impl FnOnce(&str) -> String) -> bool {
                 HUD_OPEN_ATOMIC.store(false, Ordering::Relaxed);
                 return true;
             };
-            h.open = false;
-            HUD_OPEN_ATOMIC.store(false, Ordering::Relaxed);
+            if close_after_send {
+                h.open = false;
+                HUD_OPEN_ATOMIC.store(false, Ordering::Relaxed);
+            }
             fmt(&em.name)
         }
         Err(_) => return false,
     };
-    let g = G_GAME_SESSION_ADDR.load(Ordering::SeqCst);
-    if let Some(rt) = unsafe { crate::wa::world::current_runtime(g) } {
+    if let Some(rt) = runtime {
         crate::chat::hooks::queue_send(rt, cmd);
     }
     true
@@ -310,21 +328,19 @@ pub fn g_game_session() -> usize {
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-pub fn install(addrs: &ResolvedAddrs) -> Result<(), String> {
+pub fn install(addrs: &ResolvedAddrs, batch: &mut crate::wa::patch::PatchBatch) -> Result<(), String> {
     G_GAME_SESSION_ADDR.store(addrs.g_game_session, Ordering::SeqCst);
     unsafe {
-        let orig = minhook::MinHook::create_hook(
-            addrs.game_render_post_hud as *mut c_void,
-            hook_post_hud as *mut c_void,
+        batch.patch(
+            addrs.post_hud_call,
+            hook_post_hud as *const () as usize,
+            &ORIG_POST_HUD,
         )
-        .map_err(|e| format!("GAME_RENDER_POST_HUD hook: {e:?}"))?;
-        ORIG_POST_HUD.store(orig as usize, Ordering::SeqCst);
     }
-    Ok(())
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
-pub fn install(_addrs: &ResolvedAddrs) -> Result<(), String> {
+pub fn install(_addrs: &ResolvedAddrs, _batch: &mut crate::wa::patch::PatchBatch) -> Result<(), String> {
     Ok(())
 }
 
@@ -352,6 +368,7 @@ unsafe extern "C" fn render_overlays(runtime: usize) {
         if !cfg.enabled || runtime == 0 {
             return;
         }
+        crate::input::wndproc::ensure_attached();
         if read_i32(runtime, GAME_RUNTIME_MENU_STATE) != 0 {
             close();
             return;
@@ -369,9 +386,17 @@ unsafe extern "C" fn render_overlays(runtime: usize) {
         let cam_y = read_i32(display, DISPLAY_VIEW_Y);
         let scale = hud_scale_for_height(sh) as i32;
 
+        let local_turn = is_local_players_turn(world, root);
+        let chat_h = chat_bar_height(runtime);
         if let Ok(mut h) = HUD.lock() {
             h.surf_w = sw;
             h.surf_h = sh;
+            // Auto-close if your own turn just started so you regain controls immediately.
+            if h.open && !h.was_local_turn && local_turn {
+                h.open = false;
+                HUD_OPEN_ATOMIC.store(false, Ordering::Relaxed);
+            }
+            h.was_local_turn = local_turn;
             if h.open {
                 let me = local_machine(world).unwrap_or(0);
                 if let Some(team) = resolve_sender_team(world, root, me) {
@@ -397,7 +422,7 @@ unsafe extern "C" fn render_overlays(runtime: usize) {
             let ui = cache.ui;
             if draw_hud {
                 if let Ok(h) = HUD.lock() {
-                    draw_reaction_hud(display, cam_x, cam_y, &h, cache, ui, scale);
+                    draw_reaction_hud(display, cam_x, cam_y, &h, cache, ui, scale, chat_h);
                 }
             } else if let Some(typed) = autocomplete_text {
                 draw_autocomplete(runtime, display, cam_x, cam_y, &typed, cache, ui, scale);
@@ -493,10 +518,11 @@ unsafe fn draw_reaction_hud(
     cache: &registry::MatchPaletteCache,
     ui: registry::UiPalette,
     scale: i32,
+    chat_h: i32,
 ) {
     let reg = emote_registry();
     let count = reg.emotes.len();
-    let layout = h.compute_layout(count, scale);
+    let layout = h.compute_layout(count, scale, chat_h);
     let s = layout.scale;
     let sel_idx = h.selected_idx.min(count.saturating_sub(1));
 
@@ -504,21 +530,45 @@ unsafe fn draw_reaction_hud(
     fill_screen_rect(display, cam_x, cam_y, layout.panel, ui.bg_dark);
     draw_screen_border(display, cam_x, cam_y, layout.panel, s, ui.border);
 
-    // Header: selected emote name on left
+    // Header: selected emote name on left (truncated cleanly before the worm icon)
     if let Some(em) = reg.get(sel_idx) {
-        let title = format!(":{}:", em.name);
-        draw_bitmap_text(
-            display,
-            cam_x,
-            cam_y,
-            layout.panel.x + BASE_PAD * s,
-            layout.header_y + 2 * s,
-            s,
-            &title,
-            ui.accent,
-            ui.bg_dark,
-        );
+        let title_x = layout.panel.x + BASE_PAD * s;
+        let avail_w = (layout.worm_icon_pos.0 - title_x - 4 * s).max(0);
+        let max_chars = ((avail_w / s + 1) / 6).max(0) as usize;
+        let mut title = format!(":{}:", em.name);
+        if title.chars().count() > max_chars && max_chars >= 4 {
+            let truncated: String = title.chars().take(max_chars - 2).collect();
+            title = format!("{truncated}..");
+        } else if title.chars().count() > max_chars {
+            title.clear();
+        }
+        if !title.is_empty() {
+            draw_bitmap_text(
+                display,
+                cam_x,
+                cam_y,
+                title_x,
+                layout.header_y + 2 * s,
+                s,
+                &title,
+                ui.accent,
+                ui.bg_dark,
+            );
+        }
     }
+
+    // Header right: pixel-art WA worm icon immediately left of [1]..[8] pills
+    blit_screen_grid(
+        display,
+        cam_x,
+        cam_y,
+        layout.worm_icon_pos.0,
+        layout.worm_icon_pos.1,
+        cache.worm_icon.raw_ptr(),
+        cache.worm_icon.width,
+        cache.worm_icon.height,
+        0,
+    );
 
     // Header right: alive/dead worm slot indicator pills [1]..[8]
     for &(slot, rect, alive) in &layout.worm_pills {
@@ -572,11 +622,11 @@ unsafe fn draw_reaction_hud(
     draw_screen_border(display, cam_x, cam_y, layout.footer, 1.max(s - 1), ui.border);
     let is_tomato = reg.get(sel_idx).is_some_and(|e| e.name == "tomato");
     let line1 = if is_tomato {
-        "SHF:CHAT 1-8:THINK ^1-8:THROW"
+        "SHF:CHAT 1-8:THINK CTRL+1-8:THROW"
     } else {
-        "SHF:CHAT 1-8:THINK ^1-8:SPAM"
+        "SHF:CHAT 1-8:THINK CTRL+1-8:SPAM"
     };
-    let line2 = "0/^0:AUTO ARROWS:PICK ESC:QUIT";
+    let line2 = "0/CTRL+0:AUTO ARROWS:PICK ESC:QUIT";
     draw_bitmap_text(
         display,
         cam_x,

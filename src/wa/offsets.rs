@@ -5,6 +5,7 @@ pub const IMAGE_BASE: u32 = 0x0040_0000;
 // GameSession
 pub const GAME_SESSION_HWND: usize = 0x08;
 pub const GAME_SESSION_RUNTIME: usize = 0xA0;
+pub const GAME_SESSION_SOUND: usize = 0xA8;
 
 // GameRuntime
 pub const GAME_RUNTIME_WORLD_ROOT: usize = 0x08;
@@ -30,6 +31,7 @@ pub const CHAT_EDIT_BUF: usize = 0x28;
 
 // GameWorld
 pub const GAME_WORLD_DISPLAY: usize = 0x04;
+pub const GAME_WORLD_SOUND: usize = 0x08;
 pub const GAME_WORLD_NET_SESSION: usize = 0x1C;
 pub const GAME_WORLD_GAME_INFO: usize = 0x24;
 pub const GAME_WORLD_RENDER_QUEUE: usize = 0x524;
@@ -43,6 +45,9 @@ pub const GAME_WORLD_MAP_READY: usize = 0x7EF8;
 
 // GameInfo (GameWorld + 0x24)
 pub const GAME_INFO_SHOW_TIMESTAMPS: usize = 0xF3A4; // char* prefix format if non-null
+
+// DSSound
+pub const DS_SOUND_VOLUME: usize = 0x8A4; // Fixed 16.16 master SFX volume (0..=0x10000)
 pub const GAME_INFO_TEAM_RECORDS: usize = 0x450;
 pub const GAME_INFO_TEAM_RECORD_STRIDE: usize = 0xBB8;
 pub const GAME_INFO_TEAM_OWNER: usize = 0x0;

@@ -1,5 +1,6 @@
-//! Chaining `WA_WINDOW_PROC` hook for the keyboard-only Reaction HUD.
-//! Zero mouse/cursor hooks — never interferes with WA DirectInput or WormBench cursors.
+//! Non-destructive Win32 `SetWindowSubclass` hook for the keyboard-only Reaction HUD.
+//! Zero prologue detours and zero mouse/cursor hooks — chains cleanly via `DefSubclassProc`
+//! alongside `wkD3D9Wnd`, `wkRemapKeys`, `wkZoom`, `wkSuperFrontend`, and WormBench.
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use crate::wa::offsets::*;
@@ -7,23 +8,21 @@ use crate::wa::signatures::ResolvedAddrs;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use crate::wa::world::{current_runtime, read_i32, runtime_world_root};
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-static ORIG_WNDPROC: AtomicUsize = AtomicUsize::new(0);
+const SUBCLASS_ID: usize = 0x574B_4348; // "WKCH"
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+static G_WA_GAME_HWND_ADDR: AtomicUsize = AtomicUsize::new(0);
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+static ATTACHED_HWND: AtomicIsize = AtomicIsize::new(0);
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 pub fn install(addrs: &ResolvedAddrs) -> Result<(), String> {
-    unsafe {
-        let orig = minhook::MinHook::create_hook(
-            addrs.wa_window_proc as *mut c_void,
-            hook_wndproc as *mut c_void,
-        )
-        .map_err(|e| format!("WA_WINDOW_PROC hook: {e:?}"))?;
-        ORIG_WNDPROC.store(orig as usize, Ordering::SeqCst);
-    }
+    G_WA_GAME_HWND_ADDR.store(addrs.g_wa_game_hwnd, Ordering::SeqCst);
     Ok(())
 }
 
@@ -32,10 +31,67 @@ pub fn install(_addrs: &ResolvedAddrs) -> Result<(), String> {
     Ok(())
 }
 
+/// Lazily attach our Win32 window subclass to WA's live game HWND once created.
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe extern "system" fn hook_wndproc(hwnd: isize, msg: u32, wparam: usize, lparam: isize) -> isize {
+pub unsafe fn ensure_attached() {
+    use windows_sys::Win32::UI::Shell::SetWindowSubclass;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    let hwnd_slot = G_WA_GAME_HWND_ADDR.load(Ordering::Relaxed);
+    if hwnd_slot == 0 {
+        return;
+    }
+    let hwnd = *(hwnd_slot as *const isize);
+    if hwnd == 0 || ATTACHED_HWND.load(Ordering::Relaxed) == hwnd {
+        return;
+    }
+    let prev = ATTACHED_HWND.swap(0, Ordering::SeqCst);
+    if prev != 0 && IsWindow(prev as HWND) != 0 {
+        use windows_sys::Win32::UI::Shell::RemoveWindowSubclass;
+        let _ = RemoveWindowSubclass(prev as HWND, Some(subclass_proc), SUBCLASS_ID);
+    }
+    if IsWindow(hwnd as HWND) != 0
+        && SetWindowSubclass(hwnd as HWND, Some(subclass_proc), SUBCLASS_ID, 0) != 0
+    {
+        ATTACHED_HWND.store(hwnd, Ordering::SeqCst);
+    }
+}
+
+/// Detach our Win32 window subclass cleanly on match shutdown.
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+pub unsafe fn detach() {
+    use windows_sys::Win32::UI::Shell::RemoveWindowSubclass;
+    use windows_sys::Win32::UI::WindowsAndMessaging::IsWindow;
+
+    let prev = ATTACHED_HWND.swap(0, Ordering::SeqCst);
+    if prev != 0 && IsWindow(prev as HWND) != 0 {
+        let _ = RemoveWindowSubclass(prev as HWND, Some(subclass_proc), SUBCLASS_ID);
+    }
+}
+
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+unsafe extern "system" fn subclass_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _uid: usize,
+    _ref_data: usize,
+) -> LRESULT {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetKeyState;
-    use windows_sys::Win32::UI::WindowsAndMessaging::WM_KEYDOWN;
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_KEYDOWN, WM_NCDESTROY};
+
+    if msg == WM_NCDESTROY {
+        let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID);
+        let _ = ATTACHED_HWND.compare_exchange(
+            hwnd as isize,
+            0,
+            Ordering::SeqCst,
+            Ordering::Relaxed,
+        );
+        return DefSubclassProc(hwnd, msg, wparam, lparam);
+    }
 
     const VK_SHIFT: usize = 0x10;
     const VK_CONTROL: i32 = 0x11;
@@ -104,7 +160,7 @@ unsafe extern "system" fn hook_wndproc(hwnd: isize, msg: u32, wparam: usize, lpa
         }
 
         match wparam {
-            // Arrow keys navigate the 6-column emote grid (allow key-repeat)
+            // Arrow keys navigate the 7-column emote grid (allow key-repeat)
             VK_LEFT => crate::hud::move_cursor(-1, 0),
             VK_RIGHT => crate::hud::move_cursor(1, 0),
             VK_UP => crate::hud::move_cursor(0, -1),
@@ -156,11 +212,5 @@ unsafe extern "system" fn hook_wndproc(hwnd: isize, msg: u32, wparam: usize, lpa
     if matches!(consume, Ok(true)) {
         return 0;
     }
-    let orig_addr = ORIG_WNDPROC.load(Ordering::SeqCst);
-    if orig_addr == 0 {
-        return 0;
-    }
-    let orig: unsafe extern "system" fn(isize, u32, usize, isize) -> isize =
-        std::mem::transmute(orig_addr);
-    orig(hwnd, msg, wparam, lparam)
+    DefSubclassProc(hwnd, msg, wparam, lparam)
 }

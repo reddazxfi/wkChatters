@@ -1,4 +1,7 @@
 //! Byte-verified WA 3.8.1 signatures and runtime resolver.
+//!
+//! Every runtime hook uses a non-destructive `E8 rel32` call site instead of a
+//! function-prologue detour so legacy WormKit modules can scan and hook freely.
 
 use super::pe::{find_unique, parse_pattern, PeImage};
 
@@ -6,6 +9,8 @@ use super::pe::{find_unique, parse_pattern, PeImage};
 pub enum Derive {
     Match,
     Abs32 { operand: usize },
+    CallSite { opcode_offset: usize },
+    Rel32Target { opcode_offset: usize },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -26,85 +31,98 @@ pub const LOCATORS: &[Locator] = &[
         reference_va: 0x007A_0884,
     },
     Locator {
-        name: "PLAYER_CHAT_DISPLAY",
+        name: "G_WA_GAME_HWND",
         section: ".text",
-        pattern: "81 EC 0C 04 00 00 53 55 8B AC 24 1C 04 00 00 56 8B F0 85 F6 7C 26 8B 87 88 04 00 00",
-        derive: Derive::Match,
-        reference_va: 0x0052_AF70,
-    },
-    Locator {
-        name: "SHOW_CHAT_MESSAGE",
-        section: ".text",
-        pattern: "81 EC 4C 02 00 00 53 55 8B AC 24 58 02 00 00 80 BD 90 04 00 00 00 8B 85 88 04 00 00",
-        derive: Derive::Match,
-        reference_va: 0x0052_ACB0,
-    },
-    Locator {
-        name: "GAME_PROCESS_CHAT",
-        section: ".text",
-        pattern: "81 EC 34 04 00 00 53 55 8B AC 24 40 04 00 00 8B 85 88 04 00 00 8B 08 8B 51 04 8B 02",
-        derive: Derive::Match,
-        reference_va: 0x0052_C140,
+        pattern: "8B 15 ?? ?? ?? ?? 68 ?? ?? ?? ?? 6A FC 52 A3 ?? ?? ?? ?? FF 15",
+        derive: Derive::Abs32 { operand: 2 },
+        reference_va: 0x006B_390C,
     },
     Locator {
         name: "GAME_ON_CHAT_INPUT",
         section: ".text",
-        pattern: "81 EC 3C 08 00 00 55 56 57 8B F8 8A 07 84 C0 8B F1 0F 84 ?? ?? ?? ?? 3C 2F 0F 85",
-        derive: Derive::Match,
+        pattern: "C6 44 01 28 00 83 C0 28 52 8B CD E8 ?? ?? ?? ?? 85 C0 0F 84 ?? ?? ?? ?? 8B 4D 24",
+        derive: Derive::Rel32Target { opcode_offset: 11 },
         reference_va: 0x0052_B730,
     },
     Locator {
-        name: "GAME_RENDER_RQ_CALL",
+        name: "RQ_DISPATCH_CALL",
         section: ".text",
         pattern: "8B 51 04 8D 44 24 20 50 8B 81 24 05 00 00 52 E8 ?? ?? ?? ?? 8B B7 88 04 00 00 8B 96",
-        derive: Derive::Match,
-        reference_va: 0x0053_40A0,
+        derive: Derive::CallSite { opcode_offset: 0x0F },
+        reference_va: 0x0053_40AF,
     },
     Locator {
-        name: "GAME_RENDER_POST_HUD",
+        name: "SHUTDOWN_CALL",
         section: ".text",
-        pattern: "83 EC 08 53 56 57 8B F8 8B 87 84 04 00 00 83 F8 03 74 09 83 F8 02 0F 85 F0 00 00 00",
-        derive: Derive::Match,
-        reference_va: 0x0053_4E00,
+        pattern: "8B 42 20 6A 01 FF D0 8B 4C 24 34 51 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 3B CB 74 08",
+        derive: Derive::CallSite { opcode_offset: 12 },
+        reference_va: 0x0057_313F,
     },
     Locator {
-        name: "WA_WINDOW_PROC",
+        name: "POST_HUD_CALL",
         section: ".text",
-        pattern: "55 8B EC 83 E4 F8 81 EC 9C 00 00 00 83 3D ?? ?? ?? ?? 00 53 56 8B 75 0C 57 74 6B 83 3D ?? ?? ?? ?? 00 75 62",
-        derive: Derive::Match,
-        reference_va: 0x0057_2660,
+        pattern: "8B C7 E8 ?? ?? ?? ?? 8B C7 E8 ?? ?? ?? ?? 57 E8 ?? ?? ?? ?? 57 E8 ?? ?? ?? ?? 5F 5E 5D",
+        derive: Derive::CallSite { opcode_offset: 9 },
+        reference_va: 0x0053_4492,
     },
     Locator {
-        name: "SET_TEXTBOX_TEXT",
+        name: "PCD_CALL_1",
         section: ".text",
-        pattern: "6A FF 68 ?? ?? ?? ?? 64 A1 00 00 00 00 50 8B 44 24 18 64 89 25 00 00 00 00 83 EC 10 53 8B 5C 24",
-        derive: Derive::Match,
-        reference_va: 0x004F_B070,
+        pattern: "8D 4C 24 24 51 50 8B 44 24 20 52 8B FE E8 ?? ?? ?? ?? 8B 84 24 28 04 00 00",
+        derive: Derive::CallSite { opcode_offset: 13 },
+        reference_va: 0x0052_B59C,
     },
     Locator {
-        name: "GAME_ENGINE_SHUTDOWN",
+        name: "PCD_CALL_2",
         section: ".text",
-        pattern: "57 8B 3D ?? ?? ?? ?? 83 BF B8 00 00 00 00 C7 47 24 00 00 00 00 74 ?? E8 ?? ?? ?? ?? 8B 8F B4 00",
-        derive: Derive::Match,
-        reference_va: 0x0056_DCD0,
+        pattern: "8B 44 24 14 51 52 C7 45 1C 64 00 00 00 E8 ?? ?? ?? ?? 38 9F 91 04 00 00",
+        derive: Derive::CallSite { opcode_offset: 13 },
+        reference_va: 0x0052_F210,
+    },
+    Locator {
+        name: "SHOW_IN_PCD_CALL",
+        section: ".text",
+        pattern: "97 98 02 00 00 83 C4 14 53 50 52 57 E8 ?? ?? ?? ?? 5E 5D 5B 81 C4 0C 04 00 00 C2 0C 00",
+        derive: Derive::CallSite { opcode_offset: 12 },
+        reference_va: 0x0052_B097,
+    },
+    Locator {
+        name: "SHOW_IN_ME_CALL",
+        section: ".text",
+        pattern: "83 C4 0C 6A 01 8D 44 24 1C 50 53 57 E8 ?? ?? ?? ?? 5E 5D 5B 81 C4 0C 04 00 00 C2 0C 00",
+        derive: Derive::CallSite { opcode_offset: 12 },
+        reference_va: 0x0052_B423,
+    },
+    Locator {
+        name: "PROC_CHAT_OFFLINE",
+        section: ".text",
+        pattern: "AE 10 04 00 00 74 34 8B 46 28 50 56 E8 ?? ?? ?? ?? 8B 46 28 39 68 18",
+        derive: Derive::CallSite { opcode_offset: 12 },
+        reference_va: 0x0052_CB1C,
+    },
+    Locator {
+        name: "PROC_CHAT_ONLINE",
+        section: ".text",
+        pattern: "84 04 00 00 02 74 62 8B 47 28 50 57 E8 ?? ?? ?? ?? 8B 47 28 39 70 18 74 50",
+        derive: Derive::CallSite { opcode_offset: 12 },
+        reference_va: 0x0052_DD45,
     },
 ];
-
-/// Offset of the `E8 rel32` call to `RQ_DISPATCH` inside `GAME_RENDER_RQ_CALL`.
-pub const RQ_CALL_OPCODE_OFFSET: usize = 0x0F;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ResolvedAddrs {
     pub g_game_session: usize,
-    pub player_chat_display: usize,
-    pub show_chat_message: usize,
-    pub game_process_chat: usize,
+    pub g_wa_game_hwnd: usize,
     pub game_on_chat_input: usize,
-    pub game_render_rq_call_site: usize,
-    pub game_render_post_hud: usize,
-    pub wa_window_proc: usize,
-    pub set_textbox_text: usize,
-    pub game_engine_shutdown: usize,
+    pub rq_dispatch_call: usize,
+    pub shutdown_call: usize,
+    pub post_hud_call: usize,
+    pub pcd_call_1: usize,
+    pub pcd_call_2: usize,
+    pub show_in_pcd_call: usize,
+    pub show_in_me_call: usize,
+    pub proc_chat_offline: usize,
+    pub proc_chat_online: usize,
 }
 
 pub fn resolve_va(pe: &PeImage<'_>, loc: &Locator) -> Result<u32, String> {
@@ -116,8 +134,9 @@ pub fn resolve_va(pe: &PeImage<'_>, loc: &Locator) -> Result<u32, String> {
         .ok_or_else(|| format!("{}: unreadable section {}", loc.name, loc.section))?;
     let pat = parse_pattern(loc.pattern)?;
     let off = find_unique(data, &pat).map_err(|e| format!("{}: {e}", loc.name))?;
+    let base = pe.base_addr() as u32;
     match loc.derive {
-        Derive::Match => Ok(pe.image_base + sec.virtual_address + off as u32),
+        Derive::Match => Ok(base + sec.virtual_address + off as u32),
         Derive::Abs32 { operand } => {
             let at = off + operand;
             if at + 4 > data.len() {
@@ -126,11 +145,35 @@ pub fn resolve_va(pe: &PeImage<'_>, loc: &Locator) -> Result<u32, String> {
             let va = u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
             Ok(va)
         }
+        Derive::CallSite { opcode_offset } => {
+            Ok(base + sec.virtual_address + off as u32 + opcode_offset as u32)
+        }
+        Derive::Rel32Target { opcode_offset } => {
+            let at = off + opcode_offset;
+            if at + 5 > data.len() {
+                return Err(format!("{}: rel32 call out of bounds", loc.name));
+            }
+            if data[at] != 0xE8 {
+                return Err(format!("{}: expected 0xE8 CALL, got {:#04x}", loc.name, data[at]));
+            }
+            let rel = i32::from_le_bytes([
+                data[at + 1],
+                data[at + 2],
+                data[at + 3],
+                data[at + 4],
+            ]);
+            let site_va = base + sec.virtual_address + at as u32;
+            Ok((site_va + 5).wrapping_add(rel as u32))
+        }
     }
 }
 
 pub fn resolve_all(pe: &PeImage<'_>, runtime_base: usize) -> Result<ResolvedAddrs, String> {
-    let delta = runtime_base.wrapping_sub(pe.image_base as usize);
+    let delta = if pe.is_mapped() {
+        0
+    } else {
+        runtime_base.wrapping_sub(pe.image_base as usize)
+    };
     let get = |name: &str| -> Result<usize, String> {
         let loc = LOCATORS
             .iter()
@@ -141,15 +184,17 @@ pub fn resolve_all(pe: &PeImage<'_>, runtime_base: usize) -> Result<ResolvedAddr
     };
     Ok(ResolvedAddrs {
         g_game_session: get("G_GAME_SESSION")?,
-        player_chat_display: get("PLAYER_CHAT_DISPLAY")?,
-        show_chat_message: get("SHOW_CHAT_MESSAGE")?,
-        game_process_chat: get("GAME_PROCESS_CHAT")?,
+        g_wa_game_hwnd: get("G_WA_GAME_HWND")?,
         game_on_chat_input: get("GAME_ON_CHAT_INPUT")?,
-        game_render_rq_call_site: get("GAME_RENDER_RQ_CALL")? + RQ_CALL_OPCODE_OFFSET,
-        game_render_post_hud: get("GAME_RENDER_POST_HUD")?,
-        wa_window_proc: get("WA_WINDOW_PROC")?,
-        set_textbox_text: get("SET_TEXTBOX_TEXT")?,
-        game_engine_shutdown: get("GAME_ENGINE_SHUTDOWN")?,
+        rq_dispatch_call: get("RQ_DISPATCH_CALL")?,
+        shutdown_call: get("SHUTDOWN_CALL")?,
+        post_hud_call: get("POST_HUD_CALL")?,
+        pcd_call_1: get("PCD_CALL_1")?,
+        pcd_call_2: get("PCD_CALL_2")?,
+        show_in_pcd_call: get("SHOW_IN_PCD_CALL")?,
+        show_in_me_call: get("SHOW_IN_ME_CALL")?,
+        proc_chat_offline: get("PROC_CHAT_OFFLINE")?,
+        proc_chat_online: get("PROC_CHAT_ONLINE")?,
     })
 }
 
@@ -174,14 +219,37 @@ mod tests {
                 loc.name, loc.reference_va
             );
         }
-        // Double-check RQ_DISPATCH call site opcode
-        let rq_va = resolve_va(&pe, LOCATORS.iter().find(|l| l.name == "GAME_RENDER_RQ_CALL").unwrap()).unwrap();
+
+        // Verify every CallSite locator has opcode 0xE8 and targets the exact WA 3.8.1 function.
         let text = pe.section(".text").unwrap();
-        let off = (rq_va - pe.image_base - text.virtual_address) as usize + RQ_CALL_OPCODE_OFFSET;
         let data = pe.section_bytes(text).unwrap();
-        assert_eq!(data[off], 0xE8, "expected CALL rel32 at RQ_CALL_OPCODE_OFFSET");
-        let rel = i32::from_le_bytes([data[off + 1], data[off + 2], data[off + 3], data[off + 4]]);
-        let target = (rq_va + RQ_CALL_OPCODE_OFFSET as u32 + 5).wrapping_add(rel as u32);
-        assert_eq!(target, 0x0054_2350, "expected call target RQ_DISPATCH 0x00542350");
+        let expected_targets = [
+            ("RQ_DISPATCH_CALL", 0x0054_2350u32),
+            ("SHUTDOWN_CALL", 0x0056_DCD0u32),
+            ("POST_HUD_CALL", 0x0053_4E00u32),
+            ("PCD_CALL_1", 0x0052_AF70u32),
+            ("PCD_CALL_2", 0x0052_AF70u32),
+            ("SHOW_IN_PCD_CALL", 0x0052_ACB0u32),
+            ("SHOW_IN_ME_CALL", 0x0052_ACB0u32),
+            ("PROC_CHAT_OFFLINE", 0x0052_C140u32),
+            ("PROC_CHAT_ONLINE", 0x0052_C140u32),
+        ];
+        for (name, exp_target) in expected_targets {
+            let loc = LOCATORS.iter().find(|l| l.name == name).unwrap();
+            let site_va = resolve_va(&pe, loc).unwrap();
+            let off = (site_va - pe.image_base - text.virtual_address) as usize;
+            assert_eq!(data[off], 0xE8, "{name}: expected CALL rel32 (0xE8)");
+            let rel = i32::from_le_bytes([
+                data[off + 1],
+                data[off + 2],
+                data[off + 3],
+                data[off + 4],
+            ]);
+            let target = (site_va + 5).wrapping_add(rel as u32);
+            assert_eq!(
+                target, exp_target,
+                "{name}: expected call target {exp_target:#010x}, got {target:#010x}"
+            );
+        }
     }
 }

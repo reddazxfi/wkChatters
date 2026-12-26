@@ -103,6 +103,7 @@ struct TomatoProjectile {
     start_x: f32,
     start_y: f32,
     target: AnchorWorm,
+    sender_machine: i32,
     age: f32,
     flight_dur: f32,
 }
@@ -305,12 +306,12 @@ impl EffectsState {
         for t in &mut self.tomatoes {
             t.age += dt;
             if t.age >= t.flight_dur {
-                impacts.push(t.target);
+                impacts.push((t.target, t.sender_machine));
             }
         }
         self.tomatoes.retain(|t| t.age < t.flight_dur);
-        for anchor in impacts {
-            audio::play(SoundKind::Tomato);
+        for (anchor, sender_machine) in impacts {
+            audio::play_for_sender(sender_machine, SoundKind::Tomato);
             self.splats.push(TomatoSplat {
                 anchor,
                 age: 0.0,
@@ -392,7 +393,6 @@ pub fn spawn_think(
     sender_machine: i32,
     preferred_slot: Option<u32>,
     emote_id: usize,
-    play_pop: bool,
 ) {
     let cfg = crate::config::get();
     let Some(anchor) = (unsafe { resolve_anchor(runtime, sender_machine, preferred_slot) }) else {
@@ -409,9 +409,6 @@ pub fn spawn_think(
             total_dur,
         });
     });
-    if play_pop {
-        audio::play(SoundKind::ThoughtPop);
-    }
 }
 
 pub fn spawn_spam(runtime: usize, sender_machine: i32, preferred_slot: Option<u32>, emote_id: usize) {
@@ -527,6 +524,7 @@ pub fn spawn_tomato(runtime: usize, sender_machine: i32, preferred_slot: Option<
             start_x,
             start_y,
             target,
+            sender_machine,
             age: 0.0,
             flight_dur,
         });
@@ -541,7 +539,7 @@ pub fn spawn_confetti(runtime: usize, sender_machine: i32) {
     with_state(|st| {
         st.spawn_confetti_burst(anchor.last_x_px, anchor.last_y_px - 14.0, cfg.max_particles);
     });
-    audio::play(SoundKind::Confetti);
+    audio::play_for_sender(sender_machine, SoundKind::Confetti);
 }
 
 pub fn spawn_fah(runtime: usize, sender_machine: i32, emote_id: usize) {
@@ -558,54 +556,24 @@ pub fn spawn_fah(runtime: usize, sender_machine: i32, emote_id: usize) {
         });
         st.spawn_cone_particles(emote_id, anchor.last_x_px, anchor.last_y_px - 16.0, 6, cfg.max_particles);
     });
-    audio::play(SoundKind::Fah);
+    audio::play_for_sender(sender_machine, SoundKind::Fah);
 }
 
-/// Chaining `E8 rel32` wrap at `GAME_RENDER_RQ_CALL + 0x0F` (`0x005340AF`).
+/// Chaining `E8 rel32` wrap at `RQ_DISPATCH_CALL` (`0x005340AF`).
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-pub fn install(addrs: &ResolvedAddrs) -> Result<(), String> {
+pub fn install(addrs: &ResolvedAddrs, batch: &mut crate::wa::patch::PatchBatch) -> Result<(), String> {
     G_GAME_SESSION_ADDR.store(addrs.g_game_session, Ordering::SeqCst);
-    let site = addrs.game_render_rq_call_site;
     unsafe {
-        let opcode = std::ptr::read_unaligned(site as *const u8);
-        if opcode != 0xE8 {
-            return Err(format!("expected 0xE8 CALL at {site:#x}, got {opcode:#04x}"));
-        }
-        let orig_rel = std::ptr::read_unaligned((site + 1) as *const i32);
-        let orig_target = (site + 5).wrapping_add(orig_rel as usize);
-        ORIG_RQ_DISPATCH.store(orig_target, Ordering::SeqCst);
-
-        let hook_addr = rq_dispatch_wrapper as *const () as usize;
-        let new_rel = (hook_addr as isize - (site as isize + 5)) as i32;
-        let mut old_prot = 0u32;
-        if windows_sys::Win32::System::Memory::VirtualProtect(
-            site as *const std::ffi::c_void,
-            5,
-            windows_sys::Win32::System::Memory::PAGE_EXECUTE_READWRITE,
-            &mut old_prot,
-        ) == 0
-        {
-            return Err(format!("VirtualProtect failed at {site:#x}"));
-        }
-        std::ptr::write_unaligned((site + 1) as *mut i32, new_rel);
-        let mut ignored = 0u32;
-        let _ = windows_sys::Win32::System::Memory::VirtualProtect(
-            site as *const std::ffi::c_void,
-            5,
-            old_prot,
-            &mut ignored,
-        );
-        windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache(
-            windows_sys::Win32::System::Threading::GetCurrentProcess(),
-            site as *const std::ffi::c_void,
-            5,
-        );
+        batch.patch(
+            addrs.rq_dispatch_call,
+            rq_dispatch_wrapper as *const () as usize,
+            &ORIG_RQ_DISPATCH,
+        )
     }
-    Ok(())
 }
 
 #[cfg(not(all(target_os = "windows", target_arch = "x86")))]
-pub fn install(_addrs: &ResolvedAddrs) -> Result<(), String> {
+pub fn install(_addrs: &ResolvedAddrs, _batch: &mut crate::wa::patch::PatchBatch) -> Result<(), String> {
     Ok(())
 }
 
@@ -655,6 +623,7 @@ unsafe extern "C" fn enqueue_world_effects(rq: usize, display: usize) {
 
         let now = Instant::now();
         let active_now = active_turn_worm(world, root);
+        audio::observe_active_turn(active_now.as_ref().map(|w| (w.team, w.index)));
         let view_cx = (read_i32(world, GAME_WORLD_VIEW_CX) >> 16) as f32;
         let view_cy = (read_i32(world, GAME_WORLD_VIEW_CY) >> 16) as f32;
         let view_w = read_i32(world, GAME_WORLD_VIEWPORT_W).max(320) as f32;
@@ -892,6 +861,7 @@ mod tests {
                 last_y_px: 200.0,
                 facing: 1,
             },
+            sender_machine: 0,
             age: 0.0,
             flight_dur: dur,
         });

@@ -28,6 +28,7 @@ pub struct EmoteRegistry {
     pub thought_frames: usize,
     pub mini_bubble_rgba: Vec<u8>, // 16x16
     pub tomato_splat_rgba: Vec<u8>, // 32x32
+    pub worm_icon_rgba: Vec<u8>,    // 12x12
 }
 
 fn decode_png(bytes: &[u8]) -> Result<(usize, usize, Vec<u8>), String> {
@@ -107,6 +108,7 @@ const BUNDLED_EMOTES: &[(&str, &[u8])] = &[
 const THOUGHT_PNG: &[u8] = include_bytes!("../../assets/thought_bubble.png");
 const MINI_BUBBLE_PNG: &[u8] = include_bytes!("../../assets/mini_bubble.png");
 const TOMATO_SPLAT_PNG: &[u8] = include_bytes!("../../assets/tomato_splat.png");
+const WORM_ICON_PNG: &[u8] = include_bytes!("../../assets/worm_icon.png");
 
 impl EmoteRegistry {
     pub fn load(load_custom: bool) -> Self {
@@ -183,6 +185,8 @@ impl EmoteRegistry {
             decode_png(MINI_BUBBLE_PNG).unwrap_or((16, 16, vec![0u8; 16 * 16 * 4]));
         let (_, _, tomato_splat_rgba) =
             decode_png(TOMATO_SPLAT_PNG).unwrap_or((32, 32, vec![0u8; 32 * 32 * 4]));
+        let (_, _, worm_icon_rgba) =
+            decode_png(WORM_ICON_PNG).unwrap_or((12, 12, vec![0u8; 12 * 12 * 4]));
 
         Self {
             emotes,
@@ -191,6 +195,7 @@ impl EmoteRegistry {
             thought_frames,
             mini_bubble_rgba,
             tomato_splat_rgba,
+            worm_icon_rgba,
         }
     }
 
@@ -287,6 +292,7 @@ pub struct MatchPaletteCache {
     pub thought_frames: Vec<OwnedBitGrid>, // 55x55 each
     pub tomato_spin: [OwnedBitGrid; 4],    // 20x20 rotated 0/90/180/270
     pub tomato_splat: OwnedBitGrid,        // 32x32
+    pub worm_icon: OwnedBitGrid,           // 12*hud_scale x 12*hud_scale
     pub droplet: OwnedBitGrid,             // 4x4 red tomato juice
     pub confetti_bits: [OwnedBitGrid; 6],  // 6x4 colorful confetti flakes
     pub ui: UiPalette,
@@ -402,6 +408,11 @@ impl MatchPaletteCache {
         let splat_idx = quantize_rgba(&reg.tomato_splat_rgba, 32, 32, palette, dither);
         let tomato_splat = OwnedBitGrid::new(bitgrid_vtable, 32, 32, &splat_idx);
 
+        // Worm header icon (12x12 nearest-upscaled by hud_scale)
+        let worm_idx = quantize_rgba(&reg.worm_icon_rgba, 12, 12, palette, false);
+        let worm_up = upscale_nearest_indexed(&worm_idx, 12, 12, hs);
+        let worm_icon = OwnedBitGrid::new(bitgrid_vtable, 12 * hs, 12 * hs, &worm_up);
+
         // 4x4 rounded red juice droplet
         let dj = ui.tomato_juice;
         let droplet_px = [
@@ -427,6 +438,7 @@ impl MatchPaletteCache {
             thought_frames,
             tomato_spin,
             tomato_splat,
+            worm_icon,
             droplet,
             confetti_bits,
             ui,
