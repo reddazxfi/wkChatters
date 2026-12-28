@@ -33,11 +33,11 @@ static HUD_OPEN_ATOMIC: AtomicBool = AtomicBool::new(false);
 
 const COLS: usize = 7;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-const BASE_CELL: i32 = 30;
+const BASE_CELL: i32 = 34;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 const BASE_PAD: i32 = 8;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-const BASE_HEADER_H: i32 = 16;
+const BASE_HEADER_H: i32 = 34;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 const BASE_FOOTER_H: i32 = 22;
 
@@ -45,8 +45,10 @@ const BASE_FOOTER_H: i32 = 22;
 pub struct HudState {
     pub open: bool,
     pub was_local_turn: bool,
-    /// Currently highlighted emote index in the 7-column grid.
+    /// Remembered highlighted emote index in the 7-column grid.
     pub selected_idx: usize,
+    /// Remembered worm slot (`Some(1..=8)` or `None` = auto/first alive).
+    pub selected_worm: Option<u32>,
     pub surf_w: i32,
     pub surf_h: i32,
     pub worms_cache: Vec<WormSlotInfo>,
@@ -58,6 +60,7 @@ impl Default for HudState {
             open: false,
             was_local_turn: false,
             selected_idx: 0,
+            selected_worm: None,
             surf_w: 800,
             surf_h: 600,
             worms_cache: Vec::new(),
@@ -79,10 +82,20 @@ struct HudLayout {
     scale: i32,
     panel: Rect,
     header_y: i32,
+    worm_row_y: i32,
     worm_icon_pos: (i32, i32),
-    worm_pills: Vec<(u32, Rect, bool)>,
+    worm_pills: Vec<(u32, Rect, bool, String)>,
     emote_cells: Vec<(usize, Rect)>,
     footer: Rect,
+}
+
+/// Extract up to 3 uppercase ASCII alphanumeric initials from a worm name.
+pub fn worm_initials(name: &str) -> String {
+    name.chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .take(3)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
 }
 
 impl HudState {
@@ -97,8 +110,8 @@ impl HudState {
 
         let rows = ((emote_count + COLS - 1) / COLS) as i32;
         let grid_w = COLS as i32 * cell;
-        let min_content_w = font::text_width("0/CTRL+0:AUTO ARROWS:PICK ESC:QUIT", s)
-            .max(font::text_width("SHF:CHAT 1-8:THINK CTRL+1-8:THROW", s))
+        let min_content_w = font::text_width("1-8:WORM 0:AUTO ARROWS:PICK ESC:QUIT", s)
+            .max(font::text_width("SHF:THINK CTRL+SHF:SPAM ENT:CHAT", s))
             + 8 * s;
         let content_w = grid_w.max(min_content_w);
         let w = content_w + pad * 2;
@@ -110,33 +123,34 @@ impl HudState {
         let panel = Rect { x, y, w, h };
 
         let header_y = y + pad;
-        let pill_w = 11 * s;
+        let worm_row_y = header_y + 13 * s;
+        let pill_w = 21 * s;
         let pill_gap = 2 * s;
-        let pill_h = 11 * s;
+        let pill_h = 20 * s;
         let total_pills_w = 8 * pill_w + 7 * pill_gap;
-        let px0 = x + w - pad - total_pills_w;
-        let worm_icon_pos = (px0 - 12 * s - 3 * s, header_y + (pill_h - 12 * s) / 2);
+        let px0 = x + pad + (content_w - total_pills_w + 15 * s) / 2;
+        let worm_icon_pos = (px0 - 12 * s - 3 * s, worm_row_y + (pill_h - 12 * s) / 2);
         let mut worm_pills = Vec::with_capacity(8);
         for i in 0..8u32 {
             let slot = i + 1;
-            let alive = self
-                .worms_cache
-                .iter()
-                .any(|w| w.index == slot && w.alive);
+            let info = self.worms_cache.iter().find(|w| w.index == slot);
+            let alive = info.is_some_and(|w| w.alive);
+            let ini = info.map(|w| worm_initials(&w.name)).unwrap_or_default();
             worm_pills.push((
                 slot,
                 Rect {
                     x: px0 + i as i32 * (pill_w + pill_gap),
-                    y: header_y,
+                    y: worm_row_y,
                     w: pill_w,
                     h: pill_h,
                 },
                 alive,
+                ini,
             ));
         }
 
         let grid_x = x + (w - grid_w) / 2;
-        let gy = header_h + header_y + gap;
+        let gy = header_y + header_h + gap;
         let mut emote_cells = Vec::with_capacity(emote_count);
         for idx in 0..emote_count {
             let r = (idx / COLS) as i32;
@@ -163,6 +177,7 @@ impl HudState {
             scale: s,
             panel,
             header_y,
+            worm_row_y,
             worm_icon_pos,
             worm_pills,
             emote_cells,
@@ -205,6 +220,12 @@ impl HudState {
     }
 
     pub fn format_think(emote_name: &str, worm_slot: Option<u32>) -> String {
+        if emote_name == "tomato" {
+            return match worm_slot {
+                Some(n) => format!(":tomato{n}:"),
+                None => ":tomato:".to_string(),
+            };
+        }
         match worm_slot {
             Some(n) => format!(":t{n}_{emote_name}:"),
             None => format!(":t_{emote_name}:"),
@@ -229,6 +250,7 @@ static HUD: Mutex<HudState> = Mutex::new(HudState {
     open: false,
     was_local_turn: false,
     selected_idx: 0,
+    selected_worm: None,
     surf_w: 800,
     surf_h: 600,
     worms_cache: Vec::new(),
@@ -255,11 +277,14 @@ pub fn close() {
 pub fn clear() {
     HUD_OPEN_ATOMIC.store(false, Ordering::Relaxed);
     if let Ok(mut h) = HUD.lock() {
-        *h = HudState::default();
+        // Remember last selected emote & worm across matches for friendlier spamming.
+        h.open = false;
+        h.was_local_turn = false;
+        h.worms_cache.clear();
     }
 }
 
-/// Arrow key navigation across the 6-column emote grid.
+/// Arrow key navigation across the 7-column emote grid.
 pub fn move_cursor(dx: i32, dy: i32) -> bool {
     let count = emote_registry().emotes.len();
     if let Ok(mut h) = HUD.lock() {
@@ -272,21 +297,35 @@ pub fn move_cursor(dx: i32, dy: i32) -> bool {
     false
 }
 
-/// Send the highlighted emote as chat (`:emote:`), thinking (`:t_:` / `:tN_:`),
-/// or spam (`:s_:` / `:sN_:`), then close the HUD.
+/// Send the highlighted emote as plain chat (`:emote:`).
 pub fn send_selected_chat() -> bool {
-    send_with(|name| HudState::format_chat(name))
+    send_with(|name, _worm| HudState::format_chat(name), None)
 }
 
+/// Send thinking on the given worm slot (remembering it for Shift quick-fire).
 pub fn send_selected_think(worm_slot: Option<u32>) -> bool {
-    send_with(|name| HudState::format_think(name, worm_slot))
+    send_with(|name, _worm| HudState::format_think(name, worm_slot), Some(worm_slot))
 }
 
+/// Send thinking on the last remembered worm slot (Shift).
+pub fn send_selected_think_remembered() -> bool {
+    send_with(|name, worm| HudState::format_think(name, worm), None)
+}
+
+/// Send spam on the given worm slot (remembering it for Ctrl+Shift quick-fire).
 pub fn send_selected_spam(worm_slot: Option<u32>) -> bool {
-    send_with(|name| HudState::format_spam(name, worm_slot))
+    send_with(|name, _worm| HudState::format_spam(name, worm_slot), Some(worm_slot))
 }
 
-fn send_with(fmt: impl FnOnce(&str) -> String) -> bool {
+/// Send spam on the last remembered worm slot (Ctrl+Shift).
+pub fn send_selected_spam_remembered() -> bool {
+    send_with(|name, worm| HudState::format_spam(name, worm), None)
+}
+
+fn send_with(
+    fmt: impl FnOnce(&str, Option<u32>) -> String,
+    remember_worm: Option<Option<u32>>,
+) -> bool {
     let reg = emote_registry();
     let g = G_GAME_SESSION_ADDR.load(Ordering::SeqCst);
     let runtime = unsafe { crate::wa::world::current_runtime(g) };
@@ -303,6 +342,10 @@ fn send_with(fmt: impl FnOnce(&str) -> String) -> bool {
             if !h.open {
                 return false;
             }
+            if let Some(slot) = remember_worm {
+                h.selected_worm = slot;
+            }
+            let remembered_worm = h.selected_worm;
             let idx = h.selected_idx.min(reg.emotes.len().saturating_sub(1));
             let Some(em) = reg.get(idx) else {
                 h.open = false;
@@ -313,7 +356,7 @@ fn send_with(fmt: impl FnOnce(&str) -> String) -> bool {
                 h.open = false;
                 HUD_OPEN_ATOMIC.store(false, Ordering::Relaxed);
             }
-            fmt(&em.name)
+            fmt(&em.name, remembered_worm)
         }
         Err(_) => return false,
     };
@@ -369,6 +412,7 @@ unsafe extern "C" fn render_overlays(runtime: usize) {
             return;
         }
         crate::input::wndproc::ensure_attached();
+        crate::chat::hooks::pump_pending_send(runtime);
         if read_i32(runtime, GAME_RUNTIME_MENU_STATE) != 0 {
             close();
             return;
@@ -418,11 +462,25 @@ unsafe extern "C" fn render_overlays(runtime: usize) {
             return;
         }
 
+        let me = local_machine(world).unwrap_or(0);
+        let sound_cd = crate::audio::sender_cooldown_remaining_secs(me);
+        let tomato_cd = crate::effects::tomato_cooldown_remaining_secs(me);
         let _ = registry::with_cache(display, |cache| {
             let ui = cache.ui;
             if draw_hud {
                 if let Ok(h) = HUD.lock() {
-                    draw_reaction_hud(display, cam_x, cam_y, &h, cache, ui, scale, chat_h);
+                    draw_reaction_hud(
+                        display,
+                        cam_x,
+                        cam_y,
+                        &h,
+                        cache,
+                        ui,
+                        scale,
+                        chat_h,
+                        sound_cd,
+                        tomato_cd,
+                    );
                 }
             } else if let Some(typed) = autocomplete_text {
                 draw_autocomplete(runtime, display, cam_x, cam_y, &typed, cache, ui, scale);
@@ -519,6 +577,8 @@ unsafe fn draw_reaction_hud(
     ui: registry::UiPalette,
     scale: i32,
     chat_h: i32,
+    sound_cd: f32,
+    tomato_cd: f32,
 ) {
     let reg = emote_registry();
     let count = reg.emotes.len();
@@ -530,10 +590,41 @@ unsafe fn draw_reaction_hud(
     fill_screen_rect(display, cam_x, cam_y, layout.panel, ui.bg_dark);
     draw_screen_border(display, cam_x, cam_y, layout.panel, s, ui.border);
 
-    // Header: selected emote name on left (truncated cleanly before the worm icon)
+    // Header row 1 right: remembered worm tag
+    let worm_tag = match h.selected_worm {
+        Some(slot) => {
+            let ini = h
+                .worms_cache
+                .iter()
+                .find(|w| w.index == slot)
+                .map(|w| worm_initials(&w.name))
+                .unwrap_or_default();
+            if ini.is_empty() {
+                format!("WORM:#{slot}")
+            } else {
+                format!("WORM:#{slot}({ini})")
+            }
+        }
+        None => "WORM:AUTO".to_string(),
+    };
+    let tag_w = font::text_width(&worm_tag, s);
+    let tag_x = layout.panel.x + layout.panel.w - BASE_PAD * s - tag_w;
+    draw_bitmap_text(
+        display,
+        cam_x,
+        cam_y,
+        tag_x,
+        layout.header_y + 2 * s,
+        s,
+        &worm_tag,
+        ui.text_white,
+        ui.bg_dark,
+    );
+
+    // Header row 1 left: selected emote name (truncated cleanly before worm tag)
     if let Some(em) = reg.get(sel_idx) {
         let title_x = layout.panel.x + BASE_PAD * s;
-        let avail_w = (layout.worm_icon_pos.0 - title_x - 4 * s).max(0);
+        let avail_w = (tag_x - title_x - 6 * s).max(0);
         let max_chars = ((avail_w / s + 1) / 6).max(0) as usize;
         let mut title = format!(":{}:", em.name);
         if title.chars().count() > max_chars && max_chars >= 4 {
@@ -557,7 +648,8 @@ unsafe fn draw_reaction_hud(
         }
     }
 
-    // Header right: pixel-art WA worm icon immediately left of [1]..[8] pills
+    // Header row 2: pixel-art WA worm icon immediately left of [1]..[8] cards
+    let _ = layout.worm_row_y;
     blit_screen_grid(
         display,
         cam_x,
@@ -570,26 +662,33 @@ unsafe fn draw_reaction_hud(
         0,
     );
 
-    // Header right: alive/dead worm slot indicator pills [1]..[8]
-    for &(slot, rect, alive) in &layout.worm_pills {
+    // Header row 2: alive/dead worm cards with number on top + 2-3 initials below
+    for (slot, rect, alive, ini) in &layout.worm_pills {
+        let is_selected = h.selected_worm == Some(*slot);
         fill_screen_rect(
             display,
             cam_x,
             cam_y,
-            rect,
-            if alive { ui.success } else { ui.bg_panel },
+            *rect,
+            if *alive { ui.success } else { ui.bg_panel },
         );
         draw_screen_border(
             display,
             cam_x,
             cam_y,
-            rect,
-            1.max(s - 1),
-            if alive { ui.text_white } else { ui.text_dim },
+            *rect,
+            if is_selected { 2 * s } else { 1.max(s - 1) },
+            if is_selected {
+                ui.accent
+            } else if *alive {
+                ui.text_white
+            } else {
+                ui.text_dim
+            },
         );
         let d = format!("{slot}");
         let tx = rect.x + (rect.w - font::text_width(&d, s)) / 2;
-        let ty = rect.y + (rect.h - 7 * s) / 2;
+        let ty = rect.y + 2 * s;
         draw_bitmap_text(
             display,
             cam_x,
@@ -598,12 +697,33 @@ unsafe fn draw_reaction_hud(
             ty,
             s,
             &d,
-            if alive { ui.text_white } else { ui.text_dim },
+            if *alive { ui.text_white } else { ui.text_dim },
             ui.bg_dark,
         );
+        if !ini.is_empty() {
+            let ix = rect.x + (rect.w - font::text_width(ini, s)) / 2;
+            let iy = rect.y + 11 * s;
+            draw_bitmap_text(
+                display,
+                cam_x,
+                cam_y,
+                ix,
+                iy,
+                s,
+                ini,
+                if is_selected {
+                    ui.accent
+                } else if *alive {
+                    ui.text_white
+                } else {
+                    ui.text_dim
+                },
+                ui.bg_dark,
+            );
+        }
     }
 
-    // Emote grid (6 columns, integer-scaled icons)
+    // Emote grid (7 columns, integer-scaled icons + live sound/tomato cooldown overlays)
     for &(idx, rect) in &layout.emote_cells {
         if idx == sel_idx {
             fill_screen_rect(display, cam_x, cam_y, rect, ui.bg_panel);
@@ -615,6 +735,73 @@ unsafe fn draw_reaction_hud(
             let iy = rect.y + (rect.h - icon.height) / 2;
             blit_screen_grid(display, cam_x, cam_y, ix, iy, icon.raw_ptr(), icon.width, icon.height, 0);
         }
+        if let Some(em) = reg.get(idx) {
+            let (rem, max_cd, bar_col) = if em.name == "tomato" {
+                (tomato_cd, 3.0f32, ui.danger)
+            } else if crate::audio::is_sound_emote(&em.name) {
+                if sound_cd <= 0.0 {
+                    // Ready sound-emote indicator pip (top-right corner)
+                    fill_screen_rect(
+                        display,
+                        cam_x,
+                        cam_y,
+                        Rect {
+                            x: rect.x + rect.w - 5 * s,
+                            y: rect.y + 2 * s,
+                            w: 3 * s,
+                            h: 3 * s,
+                        },
+                        ui.accent,
+                    );
+                }
+                (sound_cd, 10.0f32, ui.accent)
+            } else {
+                (0.0, 1.0, ui.accent)
+            };
+
+            if rem > 0.0 {
+                // Draining progress bar along bottom edge of card
+                let frac = (rem / max_cd).clamp(0.0, 1.0);
+                let bw = ((rect.w - 4 * s) as f32 * frac).round() as i32;
+                if bw > 0 {
+                    fill_screen_rect(
+                        display,
+                        cam_x,
+                        cam_y,
+                        Rect {
+                            x: rect.x + 2 * s,
+                            y: rect.y + rect.h - 4 * s,
+                            w: bw,
+                            h: 2 * s,
+                        },
+                        bar_col,
+                    );
+                }
+                // Compact dark countdown badge in bottom-right corner
+                let secs = (rem.ceil() as u32).max(1);
+                let label = format!("{secs}S");
+                let lw = font::text_width(&label, s);
+                let badge = Rect {
+                    x: rect.x + rect.w - lw - 4 * s,
+                    y: rect.y + rect.h - 11 * s,
+                    w: lw + 3 * s,
+                    h: 9 * s,
+                };
+                fill_screen_rect(display, cam_x, cam_y, badge, ui.bg_dark);
+                draw_screen_border(display, cam_x, cam_y, badge, 1.max(s - 1), bar_col);
+                draw_bitmap_text(
+                    display,
+                    cam_x,
+                    cam_y,
+                    badge.x + 2 * s,
+                    badge.y + 1 * s,
+                    s,
+                    &label,
+                    bar_col,
+                    ui.bg_dark,
+                );
+            }
+        }
     }
 
     // 2-line footer legend
@@ -622,11 +809,11 @@ unsafe fn draw_reaction_hud(
     draw_screen_border(display, cam_x, cam_y, layout.footer, 1.max(s - 1), ui.border);
     let is_tomato = reg.get(sel_idx).is_some_and(|e| e.name == "tomato");
     let line1 = if is_tomato {
-        "SHF:CHAT 1-8:THINK CTRL+1-8:THROW"
+        "SHF/1-8/CTRL:THROW ENT:CHAT"
     } else {
-        "SHF:CHAT 1-8:THINK CTRL+1-8:SPAM"
+        "SHF:THINK CTRL+SHF:SPAM ENT:CHAT"
     };
-    let line2 = "0/CTRL+0:AUTO ARROWS:PICK ESC:QUIT";
+    let line2 = "1-8:WORM 0:AUTO ARROWS:PICK ESC:QUIT";
     draw_bitmap_text(
         display,
         cam_x,
@@ -745,10 +932,20 @@ mod tests {
         assert_eq!(HudState::format_think("trollface", None), ":t_trollface:");
         assert_eq!(HudState::format_think("trollface", Some(1)), ":t1_trollface:");
         assert_eq!(HudState::format_think("anger", Some(4)), ":t4_anger:");
+        assert_eq!(HudState::format_think("tomato", None), ":tomato:");
+        assert_eq!(HudState::format_think("tomato", Some(3)), ":tomato3:");
         assert_eq!(HudState::format_spam("question", None), ":s_question:");
         assert_eq!(HudState::format_spam("eyes", Some(3)), ":s3_eyes:");
         assert_eq!(HudState::format_spam("tomato", None), ":tomato:");
         assert_eq!(HudState::format_spam("tomato", Some(3)), ":tomato3:");
+    }
+
+    #[test]
+    fn worm_initials_extracts_up_to_3_alnum_chars() {
+        assert_eq!(worm_initials("Boggy B"), "BOG");
+        assert_eq!(worm_initials("Al"), "AL");
+        assert_eq!(worm_initials("  _X9z!"), "X9Z");
+        assert_eq!(worm_initials(""), "");
     }
 
     #[test]

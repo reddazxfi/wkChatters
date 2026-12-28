@@ -277,7 +277,9 @@ pub struct EmoteBitGrids {
     pub thought_18: OwnedBitGrid,
     pub chat_12: Vec<u8>, // 12x12 indexed
     pub chat_16: Vec<u8>, // 16x16 indexed
+    #[allow(dead_code)]
     pub chat_think_12: Vec<u8>, // 12x12 mini bubble + emote
+    #[allow(dead_code)]
     pub chat_think_16: Vec<u8>, // 16x16 mini bubble + emote
 }
 

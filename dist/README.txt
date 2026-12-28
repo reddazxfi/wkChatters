@@ -23,11 +23,17 @@ Chat commands (sent via normal WA chat, zero desync):
   :fah:              FAHHHHHHHHH reaction + dramatic SFX (also triggers on FAHHHH+)
 
 Hotkeys (100% keyboard, zero mouse interference, auto-scales 1x/2x/3x up to 4K):
-  T                  Open Reaction HUD (or close if open)
+  T                  Open Reaction HUD (top-left, remembers last emote & worm)
   Arrow keys         Move highlight across the 7x5 emote grid (35 emotes)
-  Shift              Post highlighted emote in chat (:emote:)
-  1..8               Send Thinking on worm 1..8 (:t1_emote: .. :t8_emote:)
-  0                  Send Thinking on first alive worm (:t_emote:)
-  Ctrl + 1..8        Send Spam on worm 1..8 (:s1_emote: .. :s8_emote:, or :tomato1:..:tomato8: throw from worm 1..8 to enemy)
-  Ctrl + 0 / Shift   Send Spam on first alive worm (:s_emote:, or :tomato:)
-  Esc                Close Reaction HUD
+  Shift              Thinking on remembered worm (:t_emote:, or tomato throw on :tomato:)
+  Ctrl + Shift       Spam on remembered worm (:s_emote: -> 3 emotes in chat + 12 particles)
+  Enter              Post highlighted emote in chat (:emote:)
+  1..8               Select worm 1..8 & send Thinking (:t1_emote: .. :t8_emote:, or :tomato1:..:tomato8:)
+  0                  Select auto (first alive) & send Thinking (:t_emote:, or :tomato:)
+  Ctrl + 1..8        Select worm 1..8 & send Spam (or throw tomato from worm 1..8 to enemy)
+  Ctrl + 0           Select auto & send Spam (or throw tomato)
+  Esc                Close Reaction HUD (stays open when spectating or not your turn)
+
+Cooldowns (shown live on HUD cards):
+  Meme SFX           10s per player (respects WA SFX volume/mute, -25% dampened)
+  Tomato throw       3s per player

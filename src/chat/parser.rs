@@ -42,7 +42,16 @@ impl TokenKind {
     }
 
     pub fn use_mini_bubble(&self) -> bool {
-        matches!(self, TokenKind::Think { .. })
+        false
+    }
+
+    /// Number of consecutive inline emote icons rendered in chat for this token.
+    /// Spam tokens (other than `:s_tomato:`) render 3 copies of the chosen emote.
+    pub fn chat_repeat_count(&self) -> usize {
+        match self {
+            TokenKind::Spam { name, .. } if name != "tomato" => 3,
+            _ => 1,
+        }
     }
 }
 
@@ -206,16 +215,19 @@ pub fn build_substituted_line(
             continue;
         }
         out.push_str(&input[cursor..tok.start]);
-        let byte_offset = out.len();
-        for _ in 0..spaces_needed {
-            out.push(' ');
+        let repeats = tok.kind.chat_repeat_count();
+        for _ in 0..repeats {
+            let byte_offset = out.len();
+            for _ in 0..spaces_needed {
+                out.push(' ');
+            }
+            placeholders.push(ChatPlaceholder {
+                byte_offset,
+                space_count: spaces_needed,
+                emote_id: tok.kind.emote_id(),
+                mini_bubble: tok.kind.use_mini_bubble(),
+            });
         }
-        placeholders.push(ChatPlaceholder {
-            byte_offset,
-            space_count: spaces_needed,
-            emote_id: tok.kind.emote_id(),
-            mini_bubble: tok.kind.use_mini_bubble(),
-        });
         cursor = tok.end;
     }
     out.push_str(&input[cursor..]);
@@ -293,9 +305,18 @@ mod tests {
         assert_eq!(ph.len(), 2);
         assert_eq!(ph[0].byte_offset, 2);
         assert_eq!(ph[0].space_count, 4);
-        assert!(ph[0].mini_bubble);
+        assert!(!ph[0].mini_bubble); // :t_ renders the full emote in chat
         assert_eq!(ph[1].byte_offset, 9);
         assert!(!ph[1].mini_bubble);
+
+        // :s_eyes: renders 3 consecutive emotes in chat
+        let spam = ":s_eyes:";
+        let stoks = parse_tokens(spam, fake_resolve);
+        let (ssub, sph) = build_substituted_line(spam, &stoks, 4, 16);
+        assert_eq!(ssub.len(), 12);
+        assert_eq!(sph.len(), 3);
+        assert_eq!((sph[0].byte_offset, sph[1].byte_offset, sph[2].byte_offset), (0, 4, 8));
+        assert!(sph.iter().all(|p| p.emote_id == 1 && !p.mini_bubble));
     }
 
     #[test]

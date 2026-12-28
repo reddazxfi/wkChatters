@@ -1,8 +1,8 @@
 //! Chat hooks:
-//! - `PlayerChatDisplay` (`0x0052AF70`): captures exact `sender_machine` + spawns world reactions
-//! - `SHOW_CHAT_MESSAGE` (`0x0052ACB0`): substitutes `:emote:` with spaces and blits 8-bit icons into `CHAT_LOG`
-//! - `Game::process_chat` (`0x0052C140`): dispatches `T`-HUD quick reactions through WA's stock net send path
-//!   without colliding with WormBench's `NET_CHAT_SEND_GATE` patch.
+//! - `PlayerChatDisplay` call sites (`0x0052B59C`, `0x0052F210`): captures exact `sender_machine` + spawns world reactions
+//! - `SHOW_CHAT_MESSAGE` call sites (`0x0052B097`, `0x0052B423`): substitutes `:emote:` with spaces and blits 8-bit icons into `CHAT_LOG`
+//! - Stock chat ring pump (`GAME_ON_CHAT_INPUT` + `GAME_RUNTIME_CHAT_IN_USE`): dispatches `T`-HUD quick reactions
+//!   WITHOUT patching `0x52DD45` or `0x52CB1C`, so WormBench's `NET_CHAT_SEND_GATE` (`0x52DD2F..0x52DD5A`) stays completely untouched.
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use crate::chat::parser::{build_substituted_line, contains_fah_shout, parse_tokens, TokenKind};
@@ -12,16 +12,19 @@ use crate::emotes::registry;
 use crate::emotes::registry::registry as emote_registry;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use crate::wa::bitgrid::blit_onto_wa_bitgrid;
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
 use crate::wa::offsets::*;
 use crate::wa::signatures::ResolvedAddrs;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-use crate::wa::world::read_u32;
-use crate::wa::world::{read_i32, runtime_world_root};
+use crate::wa::world::{read_i32, read_u32};
+use crate::wa::world::runtime_world_root;
 use std::collections::VecDeque;
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 use std::ffi::{CStr, CString};
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+#[cfg(not(all(target_os = "windows", target_arch = "x86")))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
@@ -33,20 +36,14 @@ static ORIG_SHOW_IN_PCD: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 static ORIG_SHOW_IN_ME: AtomicUsize = AtomicUsize::new(0);
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-static ORIG_PROC_CHAT_OFFLINE: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
-static ORIG_PROC_CHAT_ONLINE: AtomicUsize = AtomicUsize::new(0);
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
 static GAME_ON_CHAT_INPUT_ADDR: AtomicUsize = AtomicUsize::new(0);
 
 static PENDING_SEND: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+static ARMED_CHAT_IN_USE: AtomicBool = AtomicBool::new(false);
 
 /// Queue a chat command (e.g. `:t_trollface:`) from the `T` Reaction HUD.
-/// Sets `[runtime + GAME_RUNTIME_CHAT_IN_USE] = 1` so WA's next update enters
-/// `Game::process_chat` (`0x52C140`) in BOTH online (`0x52DD45`) and offline
-/// (`0x52CB1C`) matches, sending through `GAME_ON_CHAT_INPUT` (`0x52B730`) as
-/// the real player — preserving player nick, inline emoji blitting, world
-/// reactions, and `.WAgame` replay recording.
+/// Pumped on WA's main game thread by [`pump_pending_send`] via `GAME_ON_CHAT_INPUT`
+/// and `GAME_RUNTIME_CHAT_IN_USE` — never touches WormBench's `NET_CHAT_SEND_GATE`.
 pub fn queue_send(runtime: usize, text: String) {
     if runtime == 0 || text.is_empty() {
         return;
@@ -60,17 +57,75 @@ pub fn queue_send(runtime: usize, text: String) {
                 q.push_back(text);
             }
         }
-        // Only arm the send gate when chat box isn't actively open.
-        if read_i32(runtime, GAME_RUNTIME_CHAT_OPEN) == 0 {
-            *((runtime + GAME_RUNTIME_CHAT_IN_USE) as *mut i32) = 1;
-        }
     }
 }
 
 pub fn clear_pending() {
+    ARMED_CHAT_IN_USE.store(false, Ordering::SeqCst);
     if let Ok(mut q) = PENDING_SEND.lock() {
         q.clear();
     }
+}
+
+/// Drain queued HUD chat reactions on WA's main game thread into the stock chat ring
+/// and arm `GAME_RUNTIME_CHAT_IN_USE (+0x410) = 1` so WA sends, displays, and records
+/// the line in BOTH online and offline matches with zero patches to `0x52DD2F..0x52DD5A`.
+#[cfg(all(target_os = "windows", target_arch = "x86"))]
+pub unsafe fn pump_pending_send(runtime: usize) {
+    if runtime == 0 {
+        return;
+    }
+    let chat_open = read_i32(runtime, GAME_RUNTIME_CHAT_OPEN);
+    let ring = read_u32(runtime, GAME_RUNTIME_CHAT_RING) as usize;
+
+    if ARMED_CHAT_IN_USE.load(Ordering::Relaxed) {
+        if chat_open != 0 {
+            // Player opened chat manually; hand ownership of +0x410 back to WA.
+            ARMED_CHAT_IN_USE.store(false, Ordering::SeqCst);
+            return;
+        }
+        if ring == 0
+            || read_i32(ring, CHAT_RING_LEN) == 0
+            || read_i32(runtime, GAME_RUNTIME_GAME_STATE) == 2
+        {
+            *((runtime + GAME_RUNTIME_CHAT_IN_USE) as *mut i32) = 0;
+            ARMED_CHAT_IN_USE.store(false, Ordering::SeqCst);
+        }
+        return;
+    }
+
+    if chat_open != 0 || read_i32(runtime, GAME_RUNTIME_CHAT_IN_USE) != 0 || ring == 0 {
+        return;
+    }
+    let on_chat = GAME_ON_CHAT_INPUT_ADDR.load(Ordering::SeqCst);
+    if on_chat == 0 {
+        return;
+    }
+    let Some(text) = PENDING_SEND.lock().ok().and_then(|mut q| q.pop_front()) else {
+        return;
+    };
+    let mut bytes: Vec<u8> = text
+        .bytes()
+        .filter(|b| b.is_ascii() && !b.is_ascii_control())
+        .take(200)
+        .collect();
+    if bytes.first() == Some(&b'/') {
+        bytes.insert(0, b' ');
+    }
+    bytes.push(0);
+    // Call WA's usercall GAME_ON_CHAT_INPUT: EAX=text, ECX=runtime, push ring, RET 4
+    core::arch::asm!(
+        "push {ring}",
+        "call {on_chat}",
+        ring = in(reg) ring,
+        on_chat = in(reg) on_chat,
+        inout("eax") bytes.as_ptr() => _,
+        inout("ecx") runtime => _,
+        out("edx") _,
+        clobber_abi("C"),
+    );
+    *((runtime + GAME_RUNTIME_CHAT_IN_USE) as *mut i32) = 1;
+    ARMED_CHAT_IN_USE.store(true, Ordering::SeqCst);
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
@@ -86,20 +141,28 @@ fn signature_sound(reg: &crate::emotes::registry::EmoteRegistry, emote_id: usize
 }
 
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe fn spawn_reactions_from_text(runtime: usize, sender_machine: i32, text: &str) {
-    let reg = emote_registry();
-    let toks = parse_tokens(text, |name| reg.find_id(name));
+unsafe fn spawn_reactions_from_tokens(
+    runtime: usize,
+    sender_machine: i32,
+    reg: &crate::emotes::registry::EmoteRegistry,
+    toks: &[crate::chat::parser::ParsedToken],
+    fah_shout: bool,
+) {
     let mut fired_fah = false;
     let mut last_sig_sound: Option<crate::audio::SoundKind> = None;
     for tok in toks {
         let sig = signature_sound(reg, tok.kind.emote_id());
-        match tok.kind {
+        match &tok.kind {
             TokenKind::Think {
                 worm_slot,
                 emote_id,
-                ..
+                name,
             } => {
-                crate::effects::spawn_think(runtime, sender_machine, worm_slot, emote_id);
+                if name == "tomato" {
+                    crate::effects::spawn_tomato(runtime, sender_machine, *worm_slot);
+                } else {
+                    crate::effects::spawn_think(runtime, sender_machine, *worm_slot, *emote_id);
+                }
             }
             TokenKind::Spam {
                 worm_slot,
@@ -107,23 +170,23 @@ unsafe fn spawn_reactions_from_text(runtime: usize, sender_machine: i32, text: &
                 name,
             } => {
                 if name == "tomato" {
-                    crate::effects::spawn_tomato(runtime, sender_machine, worm_slot);
+                    crate::effects::spawn_tomato(runtime, sender_machine, *worm_slot);
                 } else {
-                    crate::effects::spawn_spam(runtime, sender_machine, worm_slot, emote_id);
+                    crate::effects::spawn_spam(runtime, sender_machine, *worm_slot, *emote_id);
                     if let Some(s) = sig {
                         last_sig_sound = Some(s);
                     }
                 }
             }
             TokenKind::Tomato { worm_slot, .. } => {
-                crate::effects::spawn_tomato(runtime, sender_machine, worm_slot);
+                crate::effects::spawn_tomato(runtime, sender_machine, *worm_slot);
             }
             TokenKind::Confetti { .. } => {
                 crate::effects::spawn_confetti(runtime, sender_machine);
                 last_sig_sound = None; // spawn_confetti already played it
             }
             TokenKind::Fah { emote_id } => {
-                crate::effects::spawn_fah(runtime, sender_machine, emote_id);
+                crate::effects::spawn_fah(runtime, sender_machine, *emote_id);
                 fired_fah = true;
                 last_sig_sound = None; // spawn_fah already played it
             }
@@ -137,7 +200,7 @@ unsafe fn spawn_reactions_from_text(runtime: usize, sender_machine: i32, text: &
     if let Some(sound) = last_sig_sound {
         crate::audio::play_for_sender(sender_machine, sound);
     }
-    if !fired_fah && contains_fah_shout(text) {
+    if !fired_fah && fah_shout {
         if let Some(id) = reg.find_id("fah") {
             crate::effects::spawn_fah(runtime, sender_machine, id);
         }
@@ -152,8 +215,6 @@ pub fn install(addrs: &ResolvedAddrs, batch: &mut crate::wa::patch::PatchBatch) 
         batch.patch(addrs.pcd_call_2, hook_pcd_call_2 as *const () as usize, &ORIG_PCD_CALL_2)?;
         batch.patch(addrs.show_in_pcd_call, hook_show_in_pcd as *const () as usize, &ORIG_SHOW_IN_PCD)?;
         batch.patch(addrs.show_in_me_call, hook_show_in_me as *const () as usize, &ORIG_SHOW_IN_ME)?;
-        batch.patch(addrs.proc_chat_offline, hook_proc_chat_offline as *const () as usize, &ORIG_PROC_CHAT_OFFLINE)?;
-        batch.patch(addrs.proc_chat_online, hook_proc_chat_online as *const () as usize, &ORIG_PROC_CHAT_ONLINE)?;
     }
     Ok(())
 }
@@ -171,11 +232,35 @@ pub fn install(_addrs: &ResolvedAddrs, _batch: &mut crate::wa::patch::PatchBatch
 #[cfg(all(target_os = "windows", target_arch = "x86"))]
 unsafe extern "C" fn on_player_chat_pre(sender: i32, runtime: usize, raw_msg: *const u8) {
     let _ = std::panic::catch_unwind(|| unsafe {
-        if !crate::config::get().enabled || runtime == 0 || raw_msg.is_null() {
+        if runtime != 0
+            && ARMED_CHAT_IN_USE.load(Ordering::Relaxed)
+            && read_i32(runtime, GAME_RUNTIME_CHAT_OPEN) == 0
+        {
+            let ring = read_u32(runtime, GAME_RUNTIME_CHAT_RING) as usize;
+            if ring == 0 || read_i32(ring, CHAT_RING_LEN) == 0 {
+                *((runtime + GAME_RUNTIME_CHAT_IN_USE) as *mut i32) = 0;
+                ARMED_CHAT_IN_USE.store(false, Ordering::SeqCst);
+            }
+        }
+        let cfg = crate::config::get();
+        if !cfg.enabled || runtime == 0 || raw_msg.is_null() {
+            return;
+        }
+        // Respect manual /ignore: don't reset flood counter or spawn effects/sounds for ignored senders.
+        let valid_slot = sender >= 0 && (sender as usize) < GAME_RUNTIME_CHAT_MAX_SLOTS;
+        if valid_slot && read_i32(runtime, GAME_RUNTIME_CHAT_ALLOW + sender as usize * 4) == 0 {
             return;
         }
         let s = CStr::from_ptr(raw_msg as *const i8).to_string_lossy();
-        spawn_reactions_from_text(runtime, sender, &s);
+        let reg = emote_registry();
+        let toks = parse_tokens(&s, |name| reg.find_id(name));
+        let fah_shout = contains_fah_shout(&s);
+        // Prevent WA's 5-msgs/sec flood auto-ignore from tripping on emote messages.
+        // Plain-text flooders still hit WA's normal auto-ignore unchanged.
+        if cfg.auto_unignore_emotes && valid_slot && (!toks.is_empty() || fah_shout) {
+            *((runtime + GAME_RUNTIME_CHAT_FLOOD_COUNT + sender as usize * 4) as *mut i32) = 0;
+        }
+        spawn_reactions_from_tokens(runtime, sender, reg, &toks, fah_shout);
     });
 }
 
@@ -319,11 +404,10 @@ unsafe fn handle_show_chat_message(
                 let Some(em_grids) = cache.emotes.get(ph.emote_id) else {
                     continue;
                 };
-                let pixels = match (icon_size, ph.mini_bubble) {
-                    (16, true) => &em_grids.chat_think_16,
-                    (16, false) => &em_grids.chat_16,
-                    (_, true) => &em_grids.chat_think_12,
-                    (_, false) => &em_grids.chat_12,
+                let pixels = if icon_size == 16 {
+                    &em_grids.chat_16
+                } else {
+                    &em_grids.chat_12
                 };
                 blit_onto_wa_bitgrid(chat_log, x_px, y, pixels, icon_size, icon_size);
             }
@@ -454,62 +538,4 @@ unsafe fn locate_on_lines(
         measure_str(display, font_id, "   ")
     };
     Some((line_idx, base_x + measure_str(display, font_id, prefix)))
-}
-
-// ---------------------------------------------------------------------------
-// Game::process_chat (0x0052C140): stdcall(runtime, ring) RET 8
-// Patched non-destructively at offline & online call sites (0x0052CB1C, 0x0052DD45).
-// ---------------------------------------------------------------------------
-
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe extern "stdcall" fn hook_proc_chat_offline(runtime: usize, ring: usize) {
-    handle_process_chat(ORIG_PROC_CHAT_OFFLINE.load(Ordering::SeqCst), runtime, ring);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe extern "stdcall" fn hook_proc_chat_online(runtime: usize, ring: usize) {
-    handle_process_chat(ORIG_PROC_CHAT_ONLINE.load(Ordering::SeqCst), runtime, ring);
-}
-
-#[cfg(all(target_os = "windows", target_arch = "x86"))]
-unsafe fn handle_process_chat(orig_addr: usize, runtime: usize, ring: usize) {
-    if orig_addr == 0 {
-        return;
-    }
-    if runtime != 0 && read_i32(runtime, GAME_RUNTIME_CHAT_OPEN) == 0 {
-        let pending = PENDING_SEND.lock().ok().and_then(|mut q| q.pop_front());
-        if let Some(text) = pending {
-            let on_chat = GAME_ON_CHAT_INPUT_ADDR.load(Ordering::SeqCst);
-            if on_chat != 0 && ring != 0 {
-                let mut bytes: Vec<u8> = text
-                    .bytes()
-                    .filter(|b| b.is_ascii() && !b.is_ascii_control())
-                    .take(200)
-                    .collect();
-                if bytes.first() == Some(&b'/') {
-                    bytes.insert(0, b' ');
-                }
-                bytes.push(0);
-                // Call WA's usercall GAME_ON_CHAT_INPUT: EAX=text, ECX=runtime, push ring, RET 4
-                core::arch::asm!(
-                    "push {ring}",
-                    "call {on_chat}",
-                    ring = in(reg) ring,
-                    on_chat = in(reg) on_chat,
-                    inout("eax") bytes.as_ptr() => _,
-                    inout("ecx") runtime => _,
-                    out("edx") _,
-                    clobber_abi("C"),
-                );
-            }
-            // Disarm chat_in_use unless another reaction is queued.
-            let more = PENDING_SEND.lock().map(|q| !q.is_empty()).unwrap_or(false);
-            if !more {
-                *((runtime + GAME_RUNTIME_CHAT_IN_USE) as *mut i32) = 0;
-            }
-            return;
-        }
-    }
-    let orig: unsafe extern "stdcall" fn(usize, usize) = std::mem::transmute(orig_addr);
-    orig(runtime, ring);
 }

@@ -93,20 +93,6 @@ pub const LOCATORS: &[Locator] = &[
         derive: Derive::CallSite { opcode_offset: 12 },
         reference_va: 0x0052_B423,
     },
-    Locator {
-        name: "PROC_CHAT_OFFLINE",
-        section: ".text",
-        pattern: "AE 10 04 00 00 74 34 8B 46 28 50 56 E8 ?? ?? ?? ?? 8B 46 28 39 68 18",
-        derive: Derive::CallSite { opcode_offset: 12 },
-        reference_va: 0x0052_CB1C,
-    },
-    Locator {
-        name: "PROC_CHAT_ONLINE",
-        section: ".text",
-        pattern: "84 04 00 00 02 74 62 8B 47 28 50 57 E8 ?? ?? ?? ?? 8B 47 28 39 70 18 74 50",
-        derive: Derive::CallSite { opcode_offset: 12 },
-        reference_va: 0x0052_DD45,
-    },
 ];
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -121,8 +107,6 @@ pub struct ResolvedAddrs {
     pub pcd_call_2: usize,
     pub show_in_pcd_call: usize,
     pub show_in_me_call: usize,
-    pub proc_chat_offline: usize,
-    pub proc_chat_online: usize,
 }
 
 pub fn resolve_va(pe: &PeImage<'_>, loc: &Locator) -> Result<u32, String> {
@@ -193,8 +177,6 @@ pub fn resolve_all(pe: &PeImage<'_>, runtime_base: usize) -> Result<ResolvedAddr
         pcd_call_2: get("PCD_CALL_2")?,
         show_in_pcd_call: get("SHOW_IN_PCD_CALL")?,
         show_in_me_call: get("SHOW_IN_ME_CALL")?,
-        proc_chat_offline: get("PROC_CHAT_OFFLINE")?,
-        proc_chat_online: get("PROC_CHAT_ONLINE")?,
     })
 }
 
@@ -231,8 +213,6 @@ mod tests {
             ("PCD_CALL_2", 0x0052_AF70u32),
             ("SHOW_IN_PCD_CALL", 0x0052_ACB0u32),
             ("SHOW_IN_ME_CALL", 0x0052_ACB0u32),
-            ("PROC_CHAT_OFFLINE", 0x0052_C140u32),
-            ("PROC_CHAT_ONLINE", 0x0052_C140u32),
         ];
         for (name, exp_target) in expected_targets {
             let loc = LOCATORS.iter().find(|l| l.name == name).unwrap();

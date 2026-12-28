@@ -16,6 +16,7 @@ pub struct Config {
     pub tomato_splat_ms: u64,
     pub inline_emotes: bool,
     pub autocomplete: bool,
+    pub auto_unignore_emotes: bool,
     pub sounds_enabled: bool,
     pub sound_tomato: bool,
     pub sound_confetti: bool,
@@ -41,6 +42,7 @@ impl Default for Config {
             tomato_splat_ms: 2600,
             inline_emotes: true,
             autocomplete: true,
+            auto_unignore_emotes: true,
             sounds_enabled: true,
             sound_tomato: true,
             sound_confetti: true,
@@ -63,11 +65,47 @@ pub fn get() -> Config {
     Config::default()
 }
 
+pub const DEFAULT_INI: &str = r#"[general]
+enabled=1
+hotkey=T
+allow_hud_on_own_turn=1
+custom_emotes=1
+dither=1
+
+[effects]
+spam_count=12
+max_particles=128
+cooldown_ms=800
+thought_duration_ms=3200
+tomato_splat_ms=2600
+
+[chat]
+inline_emotes=1
+autocomplete=1
+auto_unignore_emotes=1
+
+[sounds]
+enabled=1
+tomato=1
+confetti=1
+fah=1
+thought_pop=0
+vine=1
+laughing_cat=1
+"#;
+
 pub fn load() -> Config {
     let mut cfg = Config::default();
     let path = crate::paths::ini_path();
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        cfg = parse_ini(&text);
+    match std::fs::read_to_string(&path) {
+        Ok(text) => {
+            cfg = parse_ini(&text);
+        }
+        Err(_) => {
+            if !path.exists() {
+                let _ = std::fs::write(&path, DEFAULT_INI);
+            }
+        }
     }
     if let Ok(mut g) = CONFIG.write() {
         *g = Some(cfg.clone());
@@ -130,6 +168,7 @@ pub fn parse_ini(text: &str) -> Config {
             }
             ("chat", "inline_emotes") => cfg.inline_emotes = parse_bool(val),
             ("chat", "autocomplete") => cfg.autocomplete = parse_bool(val),
+            ("chat", "auto_unignore_emotes") => cfg.auto_unignore_emotes = parse_bool(val),
             ("sounds", "enabled") => cfg.sounds_enabled = parse_bool(val),
             ("sounds", "tomato") => cfg.sound_tomato = parse_bool(val),
             ("sounds", "confetti") => cfg.sound_confetti = parse_bool(val),
@@ -190,5 +229,13 @@ mod tests {
         assert!(cfg.sound_fah);
         assert!(!cfg.sound_tomato);
         assert!(cfg.inline_emotes);
+        assert!(cfg.auto_unignore_emotes);
+
+        let off = parse_ini("[chat]\nauto_unignore_emotes = 0\n");
+        assert!(!off.auto_unignore_emotes);
+
+        let def_ini = parse_ini(DEFAULT_INI);
+        assert!(def_ini.auto_unignore_emotes);
+        assert!(!def_ini.sound_thought_pop);
     }
 }

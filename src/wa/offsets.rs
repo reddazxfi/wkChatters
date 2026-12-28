@@ -16,6 +16,9 @@ pub const GAME_RUNTIME_CHAT_RING: usize = 0x28;
 pub const GAME_RUNTIME_CHAT_LINE_COUNT: usize = 0x2A0;
 pub const GAME_RUNTIME_CHAT_ALT_COUNT: usize = 0x2A4;
 pub const GAME_RUNTIME_CHAT_LINE_H: usize = 0x2B0;
+pub const GAME_RUNTIME_CHAT_ALLOW: usize = 0x2B4;       // i32[13]: 1 = allowed, 0 = ignored
+pub const GAME_RUNTIME_CHAT_FLOOD_COUNT: usize = 0x31C; // i32[13]: msgs in current second (5 -> auto-ignore)
+pub const GAME_RUNTIME_CHAT_MAX_SLOTS: usize = 13;
 pub const GAME_RUNTIME_CHAT_ANIM: usize = 0x3FC;
 pub const GAME_RUNTIME_CHAT_LOG_CHANGED: usize = 0x404;
 pub const GAME_RUNTIME_CHAT_OPEN: usize = 0x40C;
@@ -28,6 +31,9 @@ pub const GAME_RUNTIME_GAME_STATE: usize = 0x484;
 // ChatEditBox (GameRuntime + 0x24)
 pub const CHAT_EDIT_LEN: usize = 0x24;
 pub const CHAT_EDIT_BUF: usize = 0x28;
+
+// ChatRing (GameRuntime + 0x28)
+pub const CHAT_RING_LEN: usize = 0x18;
 
 // GameWorld
 pub const GAME_WORLD_DISPLAY: usize = 0x04;

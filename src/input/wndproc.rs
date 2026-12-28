@@ -94,6 +94,7 @@ unsafe extern "system" fn subclass_proc(
     }
 
     const VK_SHIFT: usize = 0x10;
+    const VK_RETURN: usize = 0x0D;
     const VK_CONTROL: i32 = 0x11;
     const VK_ESCAPE: usize = 0x1B;
     const VK_LEFT: usize = 0x25;
@@ -165,14 +166,21 @@ unsafe extern "system" fn subclass_proc(
             VK_RIGHT => crate::hud::move_cursor(1, 0),
             VK_UP => crate::hud::move_cursor(0, -1),
             VK_DOWN => crate::hud::move_cursor(0, 1),
-            // Shift = post in chat (:emote:); Ctrl+Shift = spam on first alive worm (:s_emote:)
+            // Shift = Thinking on remembered worm; Ctrl+Shift = Spam on remembered worm
             VK_SHIFT => {
                 if !is_repeat {
                     if ctrl_down {
-                        crate::hud::send_selected_spam(None);
+                        crate::hud::send_selected_spam_remembered();
                     } else {
-                        crate::hud::send_selected_chat();
+                        crate::hud::send_selected_think_remembered();
                     }
+                }
+                true
+            }
+            // Enter = post plain emote in chat (:emote:)
+            VK_RETURN => {
+                if !is_repeat {
+                    crate::hud::send_selected_chat();
                 }
                 true
             }

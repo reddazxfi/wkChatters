@@ -5,44 +5,62 @@
 //! with an additional 25% dampening so meme SFX sit comfortably in the mix.
 //! Never writes to WA's `DSSound` or simulation RNG -> zero desync.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+/// Per-player cooldown for meme SFX (Vine Boom, Laughing Cat, Confetti, FAH).
+/// Tomato uses its own 3-second throw cooldown in `effects`.
+pub const SOUND_COOLDOWN: Duration = Duration::from_secs(10);
+
+pub fn is_sound_emote(name: &str) -> bool {
+    matches!(
+        name,
+        "moai" | "face_with_raised_eyebrow" | "cat" | "fah" | "confetti"
+    )
+}
 
 #[derive(Debug, Default)]
-struct TurnSoundGate {
-    last_active: Option<(u32, u32)>,
-    played_senders: HashSet<i32>,
+struct SoundCooldownGate {
+    last_played: HashMap<i32, Instant>,
 }
 
-impl TurnSoundGate {
-    fn observe_active_turn(&mut self, active: Option<(u32, u32)>) {
-        if let Some(cur) = active {
-            if self.last_active != Some(cur) {
-                self.played_senders.clear();
+impl SoundCooldownGate {
+    fn try_claim(&mut self, sender: i32, now: Instant) -> bool {
+        if let Some(&prev) = self.last_played.get(&sender) {
+            if now.saturating_duration_since(prev) < SOUND_COOLDOWN {
+                return false;
             }
         }
-        self.last_active = active;
+        self.last_played.insert(sender, now);
+        true
     }
 
-    fn try_claim(&mut self, sender: i32) -> bool {
-        self.played_senders.insert(sender)
+    fn remaining_secs(&self, sender: i32, now: Instant) -> f32 {
+        match self.last_played.get(&sender) {
+            Some(&prev) => {
+                let elapsed = now.saturating_duration_since(prev);
+                SOUND_COOLDOWN.saturating_sub(elapsed).as_secs_f32()
+            }
+            None => 0.0,
+        }
     }
 
-    #[cfg(target_os = "windows")]
     fn reset(&mut self) {
-        self.last_active = None;
-        self.played_senders.clear();
+        self.last_played.clear();
     }
 }
 
-static TURN_GATE: Mutex<Option<TurnSoundGate>> = Mutex::new(None);
+static SOUND_GATE: Mutex<Option<SoundCooldownGate>> = Mutex::new(None);
 
-pub fn observe_active_turn(active: Option<(u32, u32)>) {
-    if let Ok(mut g) = TURN_GATE.lock() {
-        g.get_or_insert_with(TurnSoundGate::default)
-            .observe_active_turn(active);
-    }
+pub fn sender_cooldown_remaining_secs(sender_machine: i32) -> f32 {
+    let now = Instant::now();
+    SOUND_GATE
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|gate| gate.remaining_secs(sender_machine, now)))
+        .unwrap_or(0.0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,7 +201,7 @@ pub fn init(g_game_session: usize) {
 }
 
 pub fn stop() {
-    if let Ok(mut g) = TURN_GATE.lock() {
+    if let Ok(mut g) = SOUND_GATE.lock() {
         if let Some(gate) = g.as_mut() {
             gate.reset();
         }
@@ -198,8 +216,9 @@ pub fn stop() {
     }
 }
 
-/// Play a local meme SFX at most once per turn per `sender_machine`, scaled to WA's
-/// live `DSSound` master volume with 25% additional dampening.
+/// Play a local meme SFX on a 10s per-`sender_machine` cooldown (except `Tomato`,
+/// which is gated by its own 3s throw cooldown), scaled to WA's live `DSSound`
+/// master volume with 25% additional dampening.
 pub fn play_for_sender(sender_machine: i32, kind: SoundKind) {
     let cfg = crate::config::get();
     if !cfg.sounds_enabled {
@@ -225,14 +244,21 @@ pub fn play_for_sender(sender_machine: i32, kind: SoundKind) {
         if gain <= 0.0005 {
             return;
         }
-        // Only claim the sender's per-turn slot once we know the sound will actually play.
-        let claimed = TURN_GATE
-            .lock()
-            .ok()
-            .map(|mut g| g.get_or_insert_with(TurnSoundGate::default).try_claim(sender_machine))
-            .unwrap_or(true);
-        if !claimed {
-            return;
+        // Only claim the 10s cooldown once we know the sound will actually play.
+        // Tomato uses its own 3s throw cooldown in `effects`.
+        if kind != SoundKind::Tomato {
+            let now = Instant::now();
+            let claimed = SOUND_GATE
+                .lock()
+                .ok()
+                .map(|mut g| {
+                    g.get_or_insert_with(SoundCooldownGate::default)
+                        .try_claim(sender_machine, now)
+                })
+                .unwrap_or(true);
+            if !claimed {
+                return;
+            }
         }
         let bank = BANK.get_or_init(SoundBank::load);
         let buf = match kind {
@@ -321,31 +347,19 @@ mod tests {
     }
 
     #[test]
-    fn turn_sound_gate_limits_once_per_sender_per_turn() {
-        let mut gate = TurnSoundGate::default();
-        gate.observe_active_turn(Some((1, 1)));
-        assert!(gate.try_claim(0));
-        assert!(!gate.try_claim(0));
-        assert!(gate.try_claim(1));
-        assert!(!gate.try_claim(1));
-
-        // Brief None during retreat / turn end must not reset until a new active worm starts.
-        gate.observe_active_turn(None);
-        assert!(!gate.try_claim(0));
-
-        // New worm starts -> both senders allowed once again.
-        gate.observe_active_turn(Some((2, 1)));
-        assert!(gate.try_claim(0));
-        assert!(!gate.try_claim(0));
-        assert!(gate.try_claim(1));
-
-        // Direct switch to another worm resets too.
-        gate.observe_active_turn(Some((1, 2)));
-        assert!(gate.try_claim(0));
-
-        // None -> same worm later counts as a new turn.
-        gate.observe_active_turn(None);
-        gate.observe_active_turn(Some((1, 1)));
-        assert!(gate.try_claim(0));
+    fn sound_cooldown_gate_enforces_10s_per_sender() {
+        let mut gate = SoundCooldownGate::default();
+        let t0 = Instant::now();
+        assert_eq!(gate.remaining_secs(0, t0), 0.0);
+        assert!(gate.try_claim(0, t0));
+        assert!(!gate.try_claim(0, t0 + Duration::from_secs(5)));
+        assert!((gate.remaining_secs(0, t0 + Duration::from_secs(5)) - 5.0).abs() < 0.05);
+        // Different sender is independent
+        assert!(gate.try_claim(1, t0 + Duration::from_secs(5)));
+        // After 10s, sender 0 is allowed again
+        assert_eq!(gate.remaining_secs(0, t0 + Duration::from_secs(10)), 0.0);
+        assert!(gate.try_claim(0, t0 + Duration::from_secs(10)));
+        gate.reset();
+        assert_eq!(gate.remaining_secs(0, t0 + Duration::from_secs(10)), 0.0);
     }
 }

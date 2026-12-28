@@ -123,6 +123,9 @@ struct FahPop {
     max_age: f32,
 }
 
+/// Per-player cooldown between tomato throws (enforced in `spawn_tomato`).
+pub const TOMATO_COOLDOWN: Duration = Duration::from_secs(3);
+
 struct EffectsState {
     rng: XorShift32,
     last_tick: Option<Instant>,
@@ -134,6 +137,7 @@ struct EffectsState {
     splats: Vec<TomatoSplat>,
     fahs: Vec<FahPop>,
     sender_cooldowns: HashMap<i32, Instant>,
+    tomato_cooldowns: HashMap<i32, Instant>,
     /// Current viewport in world pixels (updated each frame).
     view_cx: f32,
     view_cy: f32,
@@ -154,6 +158,7 @@ impl EffectsState {
             splats: Vec::new(),
             fahs: Vec::new(),
             sender_cooldowns: HashMap::new(),
+            tomato_cooldowns: HashMap::new(),
             view_cx: 960.0,
             view_cy: 348.0,
             view_w: 800.0,
@@ -171,6 +176,27 @@ impl EffectsState {
         self.splats.clear();
         self.fahs.clear();
         self.sender_cooldowns.clear();
+        self.tomato_cooldowns.clear();
+    }
+
+    fn can_throw_tomato(&mut self, sender: i32, now: Instant) -> bool {
+        if let Some(&prev) = self.tomato_cooldowns.get(&sender) {
+            if now.saturating_duration_since(prev) < TOMATO_COOLDOWN {
+                return false;
+            }
+        }
+        self.tomato_cooldowns.insert(sender, now);
+        true
+    }
+
+    fn tomato_cooldown_remaining(&self, sender: i32, now: Instant) -> f32 {
+        match self.tomato_cooldowns.get(&sender) {
+            Some(&prev) => {
+                let elapsed = now.saturating_duration_since(prev);
+                TOMATO_COOLDOWN.saturating_sub(elapsed).as_secs_f32()
+            }
+            None => 0.0,
+        }
     }
 
     fn can_spam(&mut self, sender: i32, cooldown_ms: u64) -> bool {
@@ -430,6 +456,15 @@ pub fn spawn_spam(runtime: usize, sender_machine: i32, preferred_slot: Option<u3
     });
 }
 
+pub fn tomato_cooldown_remaining_secs(sender_machine: i32) -> f32 {
+    let now = Instant::now();
+    STATE
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|st| st.tomato_cooldown_remaining(sender_machine, now)))
+        .unwrap_or(0.0)
+}
+
 pub fn tomato_flight_duration(dist_px: f32) -> f32 {
     (0.95 + dist_px / 450.0).clamp(1.0, 2.2)
 }
@@ -486,6 +521,9 @@ pub fn spawn_tomato(runtime: usize, sender_machine: i32, preferred_slot: Option<
         })
     });
     with_state(|st| {
+        if !st.can_throw_tomato(sender_machine, Instant::now()) {
+            return;
+        }
         let prev_other = st.prev_team_turn_worm.and_then(|mut prev| {
             unsafe {
                 worm_alive_ptr(world, root, prev.team, prev.idx)?;
@@ -623,7 +661,6 @@ unsafe extern "C" fn enqueue_world_effects(rq: usize, display: usize) {
 
         let now = Instant::now();
         let active_now = active_turn_worm(world, root);
-        audio::observe_active_turn(active_now.as_ref().map(|w| (w.team, w.index)));
         let view_cx = (read_i32(world, GAME_WORLD_VIEW_CX) >> 16) as f32;
         let view_cy = (read_i32(world, GAME_WORLD_VIEW_CY) >> 16) as f32;
         let view_w = read_i32(world, GAME_WORLD_VIEWPORT_W).max(320) as f32;
@@ -929,5 +966,20 @@ mod tests {
         assert_eq!((got.team, got.idx), (2, 2));
         let got = pick_tomato_target(None, None, Some(ally), None, None).unwrap();
         assert_eq!((got.team, got.idx), (1, 1));
+    }
+
+    #[test]
+    fn tomato_cooldown_enforces_3s_per_sender() {
+        let mut st = EffectsState::new();
+        let t0 = Instant::now();
+        assert_eq!(st.tomato_cooldown_remaining(0, t0), 0.0);
+        assert!(st.can_throw_tomato(0, t0));
+        assert!(!st.can_throw_tomato(0, t0 + Duration::from_millis(1500)));
+        assert!((st.tomato_cooldown_remaining(0, t0 + Duration::from_millis(1500)) - 1.5).abs() < 0.05);
+        // Different sender is independent
+        assert!(st.can_throw_tomato(1, t0 + Duration::from_millis(1500)));
+        // After 3s sender 0 can throw again
+        assert_eq!(st.tomato_cooldown_remaining(0, t0 + Duration::from_secs(3)), 0.0);
+        assert!(st.can_throw_tomato(0, t0 + Duration::from_secs(3)));
     }
 }
