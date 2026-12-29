@@ -237,9 +237,11 @@ pub fn play_for_sender(sender_machine: i32, kind: SoundKind) {
     #[cfg(target_os = "windows")]
     unsafe {
         use windows_sys::Win32::Media::Audio::{PlaySoundW, SND_ASYNC, SND_MEMORY, SND_NODEFAULT};
-        let vol = crate::wa::world::current_sfx_volume_fixed(
-            G_GAME_SESSION_ADDR.load(Ordering::Relaxed),
-        );
+        let g_session = G_GAME_SESSION_ADDR.load(Ordering::Relaxed);
+        if crate::wa::world::is_fast_forwarding(g_session) {
+            return;
+        }
+        let vol = crate::wa::world::current_sfx_volume_fixed(g_session);
         let gain = effective_gain_from_wa_fixed(vol.unwrap_or(0x10000));
         if gain <= 0.0005 {
             return;

@@ -48,8 +48,11 @@ pub const GAME_WORLD_VIEW_CY: usize = 0x77A0;
 pub const GAME_WORLD_VIEWPORT_W: usize = 0x77AC;
 pub const GAME_WORLD_VIEWPORT_H: usize = 0x77B0;
 pub const GAME_WORLD_MAP_READY: usize = 0x7EF8;
+pub const GAME_WORLD_FAST_FORWARD: usize = 0x98AC; // i32: nonzero while skipping ahead in a replay
+pub const GAME_WORLD_FAST_FORWARD_ACTIVE: usize = 0x98B0; // i32: nonzero during replay turbo in Game__ProcessLogic
 
 // GameInfo (GameWorld + 0x24)
+pub const GAME_INFO_REPLAY_ACTIVE: usize = 0xDB08; // u8: nonzero during replay playback (REPLAY_ACTIVE 0xDB48 - 0x40)
 pub const GAME_INFO_SHOW_TIMESTAMPS: usize = 0xF3A4; // char* prefix format if non-null
 
 // DSSound

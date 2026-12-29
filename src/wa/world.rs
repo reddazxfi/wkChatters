@@ -90,8 +90,36 @@ pub unsafe fn snapshot_worm(team: u32, idx: u32, ptr: usize) -> WormSnapshot {
     }
 }
 
+#[cfg_attr(not(all(target_os = "windows", target_arch = "x86")), allow(dead_code))]
 pub unsafe fn is_networked(world: usize) -> bool {
     world != 0 && read_u32(world, GAME_WORLD_NET_SESSION) != 0
+}
+
+#[cfg_attr(not(all(target_os = "windows", target_arch = "x86")), allow(dead_code))]
+pub unsafe fn is_replay(world: usize) -> bool {
+    if world == 0 {
+        return false;
+    }
+    let info = read_u32(world, GAME_WORLD_GAME_INFO) as usize;
+    info != 0 && read_u8(info, GAME_INFO_REPLAY_ACTIVE) != 0
+}
+
+#[cfg_attr(not(all(target_os = "windows", target_arch = "x86")), allow(dead_code))]
+pub unsafe fn is_fast_forwarding_world(world: usize) -> bool {
+    world != 0
+        && (read_i32(world, GAME_WORLD_FAST_FORWARD) != 0
+            || read_i32(world, GAME_WORLD_FAST_FORWARD_ACTIVE) != 0)
+}
+
+#[cfg_attr(not(all(target_os = "windows", target_arch = "x86")), allow(dead_code))]
+pub unsafe fn is_fast_forwarding(g_game_session: usize) -> bool {
+    let Some(rt) = current_runtime(g_game_session) else {
+        return false;
+    };
+    let Some((world, _)) = runtime_world_root(rt) else {
+        return false;
+    };
+    is_fast_forwarding_world(world)
 }
 
 pub unsafe fn local_machine(world: usize) -> Option<i32> {
@@ -105,22 +133,43 @@ pub unsafe fn local_machine(world: usize) -> Option<i32> {
     Some(read_u8(info, GAME_INFO_LOCAL_MACHINE) as i8 as i32)
 }
 
+/// Pick the team representing `sender_machine` from `(team_id, owner_machine, has_alive_worm)`
+/// records, preferring `cur_team` when a machine owns multiple alive teams (e.g. offline hotseat).
+pub fn pick_sender_team(
+    sender_machine: i32,
+    cur_team: u32,
+    teams: &[(u32, i32, bool)],
+) -> Option<u32> {
+    let mut fallback: Option<u32> = None;
+    for &(team, owner, has_alive) in teams {
+        if !has_alive || owner != sender_machine {
+            continue;
+        }
+        if team == cur_team {
+            return Some(team);
+        }
+        if fallback.is_none() {
+            fallback = Some(team);
+        }
+    }
+    fallback
+}
+
 /// Resolve the team that represents `sender_machine` (preferring its active-turn
 /// team if it owns multiple, else its first team with an alive worm).
-/// Offline (`net_session == 0`) uses the currently active turn's team.
+/// Works uniformly across online live matches, `.WAgame` replays, spectators,
+/// offline vs AI, and offline hotseat; only falls back to `cur_team` if `GameInfo`
+/// is unavailable.
 pub unsafe fn resolve_sender_team(world: usize, root: usize, sender_machine: i32) -> Option<u32> {
     if world == 0 || root == 0 {
         return None;
     }
     let cur_team = read_i32(root, WORLD_ROOT_CURRENT_TEAM) as u32;
-    if !is_networked(world) {
-        return (1..=MAX_TEAMS).contains(&cur_team).then_some(cur_team);
-    }
     let info = read_u32(world, GAME_WORLD_GAME_INFO) as usize;
     if info == 0 {
         return (1..=MAX_TEAMS).contains(&cur_team).then_some(cur_team);
     }
-    let mut fallback: Option<u32> = None;
+    let mut teams = Vec::with_capacity(MAX_TEAMS as usize);
     for team in 1..=MAX_TEAMS {
         let rec = info + GAME_INFO_TEAM_RECORDS + (team as usize - 1) * GAME_INFO_TEAM_RECORD_STRIDE;
         let worm_count = read_u8(rec, GAME_INFO_TEAM_WORM_COUNT);
@@ -128,16 +177,10 @@ pub unsafe fn resolve_sender_team(world: usize, root: usize, sender_machine: i32
             continue;
         }
         let owner = read_u8(rec, GAME_INFO_TEAM_OWNER) as i8 as i32;
-        if owner == sender_machine {
-            if team == cur_team && resolve_team_worm(world, root, team, None).is_some() {
-                return Some(team);
-            }
-            if fallback.is_none() && resolve_team_worm(world, root, team, None).is_some() {
-                fallback = Some(team);
-            }
-        }
+        let has_alive = owner == sender_machine && resolve_team_worm(world, root, team, None).is_some();
+        teams.push((team, owner, has_alive));
     }
-    fallback
+    pick_sender_team(sender_machine, cur_team, &teams)
 }
 
 /// Find the requested worm slot (`1..=8`) if alive; otherwise fall back to the
@@ -335,4 +378,35 @@ pub unsafe fn runtime_world_root(runtime: usize) -> Option<(usize, usize)> {
         return None;
     }
     Some((world, root))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pick_sender_team;
+
+    #[test]
+    fn sender_team_resolution_handles_replays_spectators_ai_and_hotseat() {
+        // 1. Replay / online during enemy turn (sender 0, active cur_team = 2 owned by 1)
+        let replay_teams = [(1, 0, true), (2, 1, true)];
+        assert_eq!(pick_sender_team(0, 2, &replay_teams), Some(1));
+        assert_eq!(pick_sender_team(1, 2, &replay_teams), Some(2));
+
+        // 2. Spectator (machine 5 owns no teams) -> None
+        assert_eq!(pick_sender_team(5, 2, &replay_teams), None);
+
+        // 3. Offline vs AI during AI turn (team 1 human owner 0, team 2 AI owner -1)
+        let vs_ai_teams = [(1, 0, true), (2, -1, true)];
+        assert_eq!(pick_sender_team(0, 2, &vs_ai_teams), Some(1));
+
+        // 4. Offline hotseat (two alive teams owned by machine 0) -> prefers cur_team
+        let hotseat_teams = [(1, 0, true), (2, 0, true)];
+        assert_eq!(pick_sender_team(0, 2, &hotseat_teams), Some(2));
+        assert_eq!(pick_sender_team(0, 1, &hotseat_teams), Some(1));
+
+        // 5. Eliminated team -> None, or falls back to second alive team owned by same machine
+        let elim_single = [(1, 0, false), (2, 1, true)];
+        assert_eq!(pick_sender_team(0, 2, &elim_single), None);
+        let elim_with_backup = [(1, 0, false), (2, 1, true), (3, 0, true)];
+        assert_eq!(pick_sender_team(0, 2, &elim_with_backup), Some(3));
+    }
 }

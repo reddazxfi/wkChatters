@@ -260,7 +260,11 @@ unsafe extern "C" fn on_player_chat_pre(sender: i32, runtime: usize, raw_msg: *c
         if cfg.auto_unignore_emotes && valid_slot && (!toks.is_empty() || fah_shout) {
             *((runtime + GAME_RUNTIME_CHAT_FLOOD_COUNT + sender as usize * 4) as *mut i32) = 0;
         }
-        spawn_reactions_from_tokens(runtime, sender, reg, &toks, fah_shout);
+        let fast_forwarding = runtime_world_root(runtime)
+            .is_some_and(|(world, _)| crate::wa::world::is_fast_forwarding_world(world));
+        if !fast_forwarding {
+            spawn_reactions_from_tokens(runtime, sender, reg, &toks, fah_shout);
+        }
     });
 }
 

@@ -87,12 +87,13 @@ Hotkeys (100% keyboard, zero mouse interference, auto-scales 1x/2x/3x up to 4K):
   T                  Open Reaction HUD (top-left, remembers last emote & worm)
   Arrow keys         Move highlight across the 7x5 emote grid (35 emotes)
   Shift              Thinking on remembered worm (:t_emote:, or tomato throw on :tomato:)
-  Ctrl + Shift       Spam on remembered worm (:s_emote: -> 3 emotes in chat + 12 particles)
+  Alt                Spam on remembered worm (:s_emote: -> 3 emotes in chat + 12 particles)
   Enter              Post highlighted emote in chat (:emote:)
   1..8               Select worm 1..8 & send Thinking (:t1_emote: .. :t8_emote:, or :tomato1:..:tomato8:)
   0                  Select auto (first alive) & send Thinking (:t_emote:, or :tomato:)
-  Ctrl + 1..8        Select worm 1..8 & send Spam (or throw tomato from worm 1..8 to enemy)
-  Ctrl + 0           Select auto & send Spam (or throw tomato)
+  Alt + 1..8         Select worm 1..8 & send Spam (or throw tomato from worm 1..8 to enemy)
+  Alt + 0            Select auto & send Spam (or throw tomato)
+  (Ctrl + 1..8 / Ctrl + 0 also work as secondary spam bindings)
   Esc                Close Reaction HUD (stays open when spectating or not your turn)
 
 Cooldowns (shown live on HUD cards):

@@ -111,7 +111,7 @@ impl HudState {
         let rows = ((emote_count + COLS - 1) / COLS) as i32;
         let grid_w = COLS as i32 * cell;
         let min_content_w = font::text_width("1-8:WORM 0:AUTO ARROWS:PICK ESC:QUIT", s)
-            .max(font::text_width("SHF:THINK CTRL+SHF:SPAM ENT:CHAT", s))
+            .max(font::text_width("SHF:THINK ALT:SPAM ENT:CHAT", s))
             + 8 * s;
         let content_w = grid_w.max(min_content_w);
         let w = content_w + pad * 2;
@@ -809,9 +809,9 @@ unsafe fn draw_reaction_hud(
     draw_screen_border(display, cam_x, cam_y, layout.footer, 1.max(s - 1), ui.border);
     let is_tomato = reg.get(sel_idx).is_some_and(|e| e.name == "tomato");
     let line1 = if is_tomato {
-        "SHF/1-8/CTRL:THROW ENT:CHAT"
+        "SHF/1-8/ALT:THROW ENT:CHAT"
     } else {
-        "SHF:THINK CTRL+SHF:SPAM ENT:CHAT"
+        "SHF:THINK ALT:SPAM ENT:CHAT"
     };
     let line2 = "1-8:WORM 0:AUTO ARROWS:PICK ESC:QUIT";
     draw_bitmap_text(
